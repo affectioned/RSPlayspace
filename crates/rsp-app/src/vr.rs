@@ -105,6 +105,7 @@ fn register(vr: &OpenVr, dir: &Path, actions: &Path) {
             "binary_path_windows": exe.to_string_lossy(),
             "arguments": "",
             "is_dashboard_overlay": true,
+            "image_path": dir.join("icon.png").to_string_lossy(),
             "action_manifest_path": actions.to_string_lossy(),
             "strings": { "en_us": {
                 "name": "RSPlayspace",
@@ -152,6 +153,24 @@ fn self_recentering(identity: &str) -> bool {
     identity.contains("frame")
 }
 
+/// Headsets without a cable to twist: the Steam Frame, and PC VR
+/// streamed to standalone headsets (Quest, Pico, Vive Focus).
+fn wireless(identity: &str) -> bool {
+    [
+        "frame",
+        "quest",
+        "oculus",
+        "meta",
+        "pico",
+        "focus",
+        "vrlink",
+        "virtual desktop",
+        "alvr",
+    ]
+    .iter()
+    .any(|w| identity.contains(w))
+}
+
 pub fn run(settings_path: &Path, mut s: Settings, note: Option<String>) -> Result<()> {
     let vr = OpenVr::init().context("starting OpenVR")?;
     let system = vr.system().context("IVRSystem")?;
@@ -187,16 +206,19 @@ pub fn run(settings_path: &Path, mut s: Settings, note: Option<String>) -> Resul
     let pts = panel.points();
     overlay.set_width(dash, 2.4)?;
     overlay.set_mouse_input(dash, pts.x, pts.y)?;
-    if let Err(e) = overlay.set_from_file(thumb, &dir.join("icon.png")) {
-        warn!("dashboard icon: {e}");
-    }
+    // SteamVR sometimes refuses the icon right after registering
+    // (RequestFailed): a "?" in the dashboard. Retry for a while.
+    let icon_path = dir.join("icon.png");
+    let mut icon_tries = 0u32;
+    let mut icon_ok = false;
+    let mut icon_at = Instant::now();
 
     let start_offset = if s.offsets.restore {
         s.offsets.last
     } else {
         Offset::ZERO
     };
-    let mut engine = Engine::new(&steam, start_offset);
+    let mut engine = Engine::new(&steam, start_offset, s.offsets.room.take());
     if let Some(n) = note {
         engine.status.note = n;
     }
@@ -219,8 +241,19 @@ pub fn run(settings_path: &Path, mut s: Settings, note: Option<String>) -> Resul
     let mut save_at: Option<Instant> = None;
     let mut dashboard_open = overlay.is_dashboard_visible();
     let mut pending_ui: Vec<egui::Event> = Vec::new();
+    // Laser wobble must not turn clicks into drags.
+    let mut steady = crate::steady::Steady::default();
 
     loop {
+        if !icon_ok && icon_tries < 30 && icon_at <= Instant::now() {
+            icon_tries += 1;
+            match overlay.set_from_file(thumb, &icon_path) {
+                Ok(()) => icon_ok = true,
+                Err(e) if icon_tries == 1 || icon_tries == 30 => warn!("dashboard icon: {e}"),
+                Err(_) => {}
+            }
+            icon_at = Instant::now() + Duration::from_secs(2);
+        }
         // ── Pace to the compositor: one tick per frame.
         wait_for_frame(&system, &mut last_frame);
 
@@ -271,6 +304,7 @@ pub fn run(settings_path: &Path, mut s: Settings, note: Option<String>) -> Resul
             room_setup_committed: ev.room_setup_committed,
             dashboard_open,
             self_recentering: self_recentering(&identity),
+            wireless: wireless(&identity),
         };
         let before = (engine.offset, engine.status.clone());
         engine.tick(&steam, &mut s, &frame);
@@ -281,21 +315,11 @@ pub fn run(settings_path: &Path, mut s: Settings, note: Option<String>) -> Resul
         // ── Dashboard tab: input, then draw if anything changed.
         for e in overlay.mouse_events(dash, pts.y) {
             use rsp_openvr::MouseKind as K;
-            let mouse_pos = egui::pos2(e.x, e.y);
-            let button = match e.button {
-                2 => egui::PointerButton::Secondary,
-                4 => egui::PointerButton::Middle,
-                _ => egui::PointerButton::Primary,
-            };
+            let pos = egui::pos2(e.x, e.y);
             match e.kind {
-                K::Move => pending_ui.push(egui::Event::PointerMoved(mouse_pos)),
-                K::Down | K::Up => pending_ui.push(egui::Event::PointerButton {
-                    pos: mouse_pos,
-                    button,
-                    pressed: e.kind == K::Down,
-                    modifiers: Default::default(),
-                }),
-                K::Leave => pending_ui.push(egui::Event::PointerGone),
+                K::Move => pending_ui.extend(steady.on_move(pos)),
+                K::Down | K::Up => pending_ui.extend(steady.on_button(pos, e.kind == K::Down)),
+                K::Leave => pending_ui.push(steady.on_leave()),
                 K::Scroll(dx, dy) => {
                     pending_ui.push(egui::Event::Scroll(egui::vec2(dx, dy) * 40.0))
                 }
@@ -314,8 +338,10 @@ pub fn run(settings_path: &Path, mut s: Settings, note: Option<String>) -> Resul
                 status: &engine.status,
                 offset: engine.offset,
                 measuring_floor: engine.measuring_floor(),
+                preview_only: engine.preview_only(),
                 headset: &identity,
                 self_recentering: frame.self_recentering,
+                wireless: frame.wireless,
                 version: env!("CARGO_PKG_VERSION"),
                 ovras_settings,
                 ovras_autolaunch,
@@ -367,6 +393,7 @@ pub fn run(settings_path: &Path, mut s: Settings, note: Option<String>) -> Resul
     }
 
     engine.shutdown(&steam);
+    s.offsets.room = engine.room();
     if s != saved {
         let _ = s.save(settings_path);
     }
@@ -437,6 +464,10 @@ mod tests {
     fn spots_self_recentering_headsets() {
         assert!(super::self_recentering("steam frame valve"));
         assert!(!super::self_recentering("index valve knuckles"));
+        assert!(super::wireless("deckard mp valve frame_hmd"));
+        assert!(super::wireless("quest 3 oculus"));
+        assert!(!super::wireless("index valve knuckles"));
+        assert!(!super::wireless("vive htc"));
     }
 
     #[test]

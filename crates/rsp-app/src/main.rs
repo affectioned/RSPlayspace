@@ -8,6 +8,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod gpu;
+mod steady;
 mod ui;
 mod vr;
 
@@ -86,7 +87,8 @@ fn init_logging() {
     let dir = Settings::dir();
     let _ = std::fs::create_dir_all(&dir);
     let file = std::fs::File::create(dir.join("rsplayspace.log")).ok();
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("info,wgpu_core=warn,wgpu_hal=warn,naga=warn"));
     let reg = tracing_subscriber::registry()
         .with(filter)
         .with(fmt::layer().with_writer(std::io::stderr));
@@ -175,6 +177,8 @@ fn screenshots(dir: &Path) -> Result<()> {
             measuring_floor: false,
             headset: "valve index",
             self_recentering: false,
+            wireless: false,
+            preview_only: false,
             version: env!("CARGO_PKG_VERSION"),
             ovras_settings: true,
             ovras_autolaunch: Some(false),

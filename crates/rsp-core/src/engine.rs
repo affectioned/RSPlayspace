@@ -15,7 +15,7 @@
 //! SteamVR is behind [`Runtime`], so the rules are tested against a fake.
 
 use crate::autoturn::{walls_from_quads, AutoTurn, Twist, Wall};
-use crate::settings::{OnRecenter, Pivot, Settings};
+use crate::settings::{OnRecenter, Pivot, Room, Settings};
 use crate::space::{self, valid_zero_pose, yaw_of, Grab, GrabAxes, Offset};
 use glam::{Affine3A, Vec2, Vec3};
 
@@ -104,6 +104,8 @@ pub struct Frame {
     pub dashboard_open: bool,
     /// The headset recenters by itself (Steam Frame and friends).
     pub self_recentering: bool,
+    /// No cable to twist (Steam Frame, streamed headsets): no untwisting.
+    pub wireless: bool,
 }
 
 /// What the UI shows.
@@ -136,14 +138,29 @@ struct FloorFix {
 }
 
 const FLOOR_SAMPLES: u32 = 25;
+/// Still this long after a move: save it into SteamVR's room setup.
+/// The SteamVR dashboard places itself (and aims the laser) from the
+/// saved room setup, not the preview, so with a move only previewed it
+/// opened in the wrong place and couldn't be clicked (tester, Steam
+/// Frame).
+const SETTLE_S: f64 = 0.3;
 /// A frame where the hand "moved" further than this is a tracking glitch.
 const GLITCH_M: f32 = 100.0;
 
 pub struct Engine {
     pub offset: Offset,
     base: Option<Base>,
-    /// What SteamVR has now (`None` = preview hidden).
+    /// What the preview shows (`None` = preview hidden: SteamVR shows
+    /// its saved room setup).
     applied: Option<Offset>,
+    /// The offset saved into SteamVR's room setup (`None` = the room
+    /// setup is the base, untouched).
+    committed: Option<Offset>,
+    /// When the offset last changed.
+    moved_at: f64,
+    /// SteamVR put its room setup straight back after a save (the Steam
+    /// Frame owns its room): preview only from then on.
+    save_refused: bool,
     grab: Option<(Side, Affine3A)>,
     was_held: [bool; 2],
     walls: Vec<Wall>,
@@ -159,14 +176,28 @@ pub struct Engine {
 
 impl Engine {
     /// Start from a clean working copy: whatever a crashed run left in
-    /// the preview is thrown away first.
-    pub fn new(rt: &dyn Runtime, offset: Offset) -> Engine {
+    /// the preview is thrown away first, and `left_over` (the room setup
+    /// a crashed run had moved, [`Engine::room`]) is put back.
+    pub fn new(rt: &dyn Runtime, offset: Offset, left_over: Option<Room>) -> Engine {
         rt.show_preview(false);
         rt.revert();
+        if let Some(r) = left_over {
+            let (st, se) = (space::from_m34(&r.standing), space::from_m34(&r.seated));
+            if valid_zero_pose(&st) && valid_zero_pose(&se) {
+                rt.set_working_zero(&st, &se);
+                if rt.commit_live() {
+                    tracing::info!("put back the room setup a crashed run had moved");
+                }
+                rt.revert();
+            }
+        }
         let mut e = Engine {
             offset,
             base: None,
             applied: None,
+            committed: None,
+            moved_at: 0.0,
+            save_refused: false,
             grab: None,
             was_held: [false; 2],
             walls: Vec::new(),
@@ -196,6 +227,7 @@ impl Engine {
                 self.base = Some(Base { standing, seated });
                 self.walls = walls_from_quads(&rt.live_bounds());
                 self.applied = None;
+                self.committed = None;
                 self.status.ready = true;
                 true
             }
@@ -259,7 +291,6 @@ impl Engine {
     fn commit_base(&mut self, rt: &dyn Runtime, standing: Affine3A) -> bool {
         let Some(b) = self.base else { return false };
         rt.show_preview(false);
-        rt.revert();
         rt.set_working_zero(&standing, &b.seated);
         let ok = rt.commit_live();
         rt.revert();
@@ -295,6 +326,7 @@ impl Engine {
         if f.room_setup_started && !self.room_setup {
             tracing::info!("room setup started: pausing");
             self.room_setup = true;
+            self.save(rt, None);
             rt.show_preview(false);
             rt.revert();
             self.applied = None;
@@ -316,6 +348,7 @@ impl Engine {
 
         // ── Recenter.
         if f.zero_pose_reset {
+            tracing::debug!("zero-pose reset event (offset {:?})", self.offset);
             let keep = match s.recenter.offsets {
                 OnRecenter::Keep => true,
                 OnRecenter::Reset => false,
@@ -324,9 +357,8 @@ impl Engine {
             if keep {
                 // Bursts while a headset relocalises: wait for quiet.
                 self.resync_at = Some(f.now);
-            } else {
+            } else if self.live_moved(rt) {
                 rt.show_preview(false);
-                rt.revert();
                 self.read_base(rt);
                 self.reset_offset();
                 self.status.note = "Recentred: offset cleared".into();
@@ -346,6 +378,7 @@ impl Engine {
             s.autoturn.enabled = !s.autoturn.enabled;
         }
 
+        let before = self.offset;
         if !f.dashboard_open {
             self.drag(s, f);
             let pivot = self.pivot(s, f);
@@ -362,14 +395,13 @@ impl Engine {
             }
             if let Some(h) = head_room {
                 let p = Vec2::new(h.translation.x, h.translation.z);
-                let a = self.autoturn.update(
-                    &s.autoturn,
-                    &self.walls,
-                    p,
-                    yaw_of(&h),
-                    self.twist.total,
-                    dt,
-                );
+                let mut cfg = s.autoturn.clone();
+                if f.wireless {
+                    cfg.untangle_turns = f32::INFINITY;
+                }
+                let a =
+                    self.autoturn
+                        .update(&cfg, &self.walls, p, yaw_of(&h), self.twist.total, dt);
                 if a != 0.0 {
                     self.offset = self.offset.turned(a, pivot);
                 }
@@ -382,11 +414,21 @@ impl Engine {
         // re-read the new centre; `apply` puts the offset back on it.
         if let Some(t) = self.resync_at {
             if self.grab.is_none() && f.now - t >= s.recenter.quiet_ms as f64 / 1000.0 {
-                tracing::info!("recentred: offset kept, re-applied on the new centre");
                 self.resync_at = None;
-                rt.show_preview(false);
-                rt.revert();
-                self.read_base(rt);
+                if self.live_moved(rt) {
+                    rt.show_preview(false);
+                    if self.committed.is_some() {
+                        // The headset nudged the whole room (our saved
+                        // offset included): the base moved with it.
+                        tracing::debug!("relocalised: room corrected, offset kept");
+                        self.rebase_saved(rt);
+                    } else {
+                        tracing::info!("recentred: offset kept, re-applied on the new centre");
+                        self.read_base(rt);
+                    }
+                } else {
+                    tracing::debug!("zero-pose event, but the room setup is ours: ignored");
+                }
             }
         }
 
@@ -398,8 +440,137 @@ impl Engine {
             self.bounds_forced = want;
         }
 
-        self.apply(rt);
+        if self.offset != before || self.grab.is_some() {
+            self.moved_at = f.now;
+        }
+        // Preview only (the Steam Frame): SteamVR places its dashboard,
+        // and aims the laser at it, from the real room setup, not our
+        // preview. With the offset showing, the dashboard opened out of
+        // reach (tester). So while it's open, the offset is paused; it
+        // comes back when the dashboard closes.
+        self.apply(rt, self.save_refused && f.dashboard_open);
+        let target = (!self.offset.is_zero()).then_some(self.offset);
+        // Not while a recenter is pending: SteamVR just wrote its new
+        // centre, and saving now would overwrite it.
+        // Headsets that manage their own room (the Steam Frame) undo a
+        // save within milliseconds (seen in the log): don't even try.
+        if f.self_recentering {
+            self.save_refused = true;
+        }
+        let settled =
+            !self.save_refused && self.resync_at.is_none() && f.now - self.moved_at >= SETTLE_S;
+        if target != self.committed && settled && !self.save(rt, target) {
+            self.moved_at = f.now; // try again in a moment
+        }
         s.offsets.last = self.offset;
+        s.offsets.room = self.room();
+    }
+
+    /// Save `target` into SteamVR's room setup (`None` = the plain base)
+    /// and hide the preview: from then on SteamVR, the dashboard
+    /// included, sees the moved room.
+    fn save(&mut self, rt: &dyn Runtime, target: Option<Offset>) -> bool {
+        let Some(b) = self.base else { return false };
+        if target == self.committed {
+            return true;
+        }
+        let (st, se) = match target {
+            Some(o) => space::zero_poses(&b.standing, &b.seated, &o),
+            None => (b.standing, b.seated),
+        };
+        rt.set_working_zero(&st, &se);
+        if !rt.commit_live() {
+            tracing::warn!("SteamVR didn't take the offset");
+            self.applied = None; // the preview gets put back
+            return false;
+        }
+        rt.show_preview(false);
+        rt.revert();
+        tracing::debug!("saved into the room setup: {target:?}");
+        self.committed = target;
+        self.applied = None;
+        true
+    }
+
+    /// Did SteamVR really move the room setup (a recenter), or is a
+    /// zero-pose event just our own preview/save echoing back? (It
+    /// echoed every 1.5 s on the Steam Frame.) Leaves the working copy
+    /// = live; the next `apply` puts the preview back.
+    fn live_moved(&mut self, rt: &dyn Runtime) -> bool {
+        rt.revert();
+        self.applied = None;
+        let Some(b) = self.base else { return true };
+        let expect = match self.committed {
+            Some(o) => space::zero_poses(&b.standing, &b.seated, &o).0,
+            None => b.standing,
+        };
+        let live = rt.working_zero().0;
+        if let Some(z) = live {
+            let d = Vec3::from(z.translation) - Vec3::from(expect.translation);
+            tracing::debug!(
+                "zero-pose check: live vs ours: move {d:.4?} m, turn {:.3} deg, committed {:?}",
+                space::wrap(yaw_of(&z) - yaw_of(&expect)).to_degrees(),
+                self.committed
+            );
+        }
+        // Preview only (the Frame): SteamVR flips its room between the
+        // plain base and our preview on its own (seen around the
+        // dashboard opening). Both are ours, neither is a recenter.
+        if self.save_refused {
+            let with_offset = space::zero_poses(&b.standing, &b.seated, &self.offset).0;
+            if live.is_some_and(|z| {
+                z.abs_diff_eq(b.standing, 1e-4) || z.abs_diff_eq(with_offset, 1e-4)
+            }) {
+                return false;
+            }
+        }
+        // Our save, undone: live is the plain base again.
+        if self.committed.is_some() && live.is_some_and(|z| z.abs_diff_eq(b.standing, 1e-4)) {
+            tracing::info!("SteamVR put its room setup back after our save: previewing moves only");
+            self.save_refused = true;
+            self.committed = None;
+            return false;
+        }
+        !live.is_some_and(|z| z.abs_diff_eq(expect, 1e-4))
+    }
+
+    /// Live (= base · saved offset) was moved by SteamVR as a whole:
+    /// take the base back out of it, keeping the saved offset. (Steam
+    /// Frame relocalising every 1.5 s: reading live as the new base added
+    /// the offset again each time.)
+    fn rebase_saved(&mut self, rt: &dyn Runtime) {
+        let Some(o) = self.committed else { return };
+        let (Some(st), Some(se)) = rt.working_zero() else {
+            return;
+        };
+        if !valid_zero_pose(&st) {
+            return;
+        }
+        let oi = o.affine().inverse();
+        let standing = st * oi;
+        let seated = if valid_zero_pose(&se) {
+            standing * oi * standing.inverse() * se
+        } else {
+            standing
+        };
+        self.base = Some(Base { standing, seated });
+        self.walls = walls_from_quads(&rt.live_bounds());
+        self.applied = None;
+    }
+
+    /// Moves can only be previewed (the headset owns its room setup):
+    /// the offset pauses while the SteamVR dashboard is open.
+    pub fn preview_only(&self) -> bool {
+        self.save_refused
+    }
+
+    /// The room setup without our offset, while one is saved into it.
+    pub fn room(&self) -> Option<Room> {
+        let b = self.base?;
+        self.committed.map(|_| Room {
+            standing: space::to_m34(&b.standing),
+            seated: space::to_m34(&b.seated),
+        })
     }
 
     fn drag(&mut self, s: &Settings, f: &Frame) {
@@ -512,9 +683,16 @@ impl Engine {
     }
 
     /// Push the offset to SteamVR if it changed.
-    fn apply(&mut self, rt: &dyn Runtime) {
+    fn apply(&mut self, rt: &dyn Runtime, hide: bool) {
         let Some(b) = self.base else { return };
-        let want = (!self.offset.is_zero() || self.grab.is_some()).then_some(self.offset);
+        // Preview only: keep the preview up whatever SteamVR's room is
+        // doing, so it can't drop you back for a moment.
+        let live = if self.save_refused {
+            Offset::ZERO
+        } else {
+            self.committed.unwrap_or(Offset::ZERO)
+        };
+        let want = (!hide && (self.offset != live || self.grab.is_some())).then_some(self.offset);
         if want == self.applied {
             return;
         }
@@ -537,6 +715,7 @@ impl Engine {
         if self.bounds_forced {
             rt.force_bounds(false);
         }
+        self.save(rt, None);
         rt.show_preview(false);
         rt.revert();
     }
@@ -555,6 +734,7 @@ mod tests {
         preview: RefCell<bool>,
         commits: RefCell<u32>,
         garbage: RefCell<bool>,
+        undo_saves: RefCell<bool>,
     }
 
     impl Fake {
@@ -598,6 +778,10 @@ mod tests {
             *self.working.borrow_mut() = *self.live.borrow();
         }
         fn commit_live(&self) -> bool {
+            if *self.undo_saves.borrow() {
+                *self.commits.borrow_mut() += 1;
+                return true; // accepted, then put straight back
+            }
             *self.live.borrow_mut() = *self.working.borrow();
             *self.commits.borrow_mut() += 1;
             true
@@ -645,17 +829,17 @@ mod tests {
             Affine3A::IDENTITY,
         );
         *rt.preview.borrow_mut() = true;
-        let e = Engine::new(&rt, Offset::ZERO);
+        let e = Engine::new(&rt, Offset::ZERO, None);
         assert!(!*rt.preview.borrow());
         assert!(rt.working.borrow().0.abs_diff_eq(base(), 1e-6));
         assert!(e.status.ready);
     }
 
     #[test]
-    fn grabbing_drags_the_world_and_never_commits() {
+    fn grabbing_drags_the_world_without_saving_mid_move() {
         let rt = Fake::new(base());
         let mut s = settings();
-        let mut e = Engine::new(&rt, Offset::ZERO);
+        let mut e = Engine::new(&rt, Offset::ZERO, None);
         let h0 = at(0.2, 1.0, -0.4);
         e.tick(&rt, &mut s, &grab_frame(0.0, h0, true));
         let seen0 = rt.standing(h0).translation;
@@ -683,7 +867,7 @@ mod tests {
         let rt = Fake::new(base());
         let mut s = settings();
         s.grab.right = false;
-        let mut e = Engine::new(&rt, Offset::ZERO);
+        let mut e = Engine::new(&rt, Offset::ZERO, None);
         e.tick(&rt, &mut s, &grab_frame(0.0, at(0.0, 1.0, 0.0), true));
         e.tick(&rt, &mut s, &grab_frame(0.1, at(0.0, 1.0, 1.0), true));
         assert!(e.offset.is_zero());
@@ -693,7 +877,7 @@ mod tests {
     fn a_glitch_frame_is_dropped() {
         let rt = Fake::new(base());
         let mut s = settings();
-        let mut e = Engine::new(&rt, Offset::ZERO);
+        let mut e = Engine::new(&rt, Offset::ZERO, None);
         e.tick(&rt, &mut s, &grab_frame(0.0, at(0.0, 1.0, 0.0), true));
         e.tick(&rt, &mut s, &grab_frame(0.01, at(0.0, 1.0, 500.0), true));
         assert!(e.offset.is_zero());
@@ -712,6 +896,7 @@ mod tests {
                 pos: [0.3, 0.0, 0.0],
                 yaw: 0.0,
             },
+            None,
         );
         e.tick(&rt, &mut s, &frame(0.0));
         assert!(*rt.preview.borrow());
@@ -737,6 +922,7 @@ mod tests {
                 pos: [1.0, 0.0, 0.0],
                 yaw: 0.5,
             },
+            None,
         );
         e.tick(&rt, &mut s, &frame(0.0));
         // SteamVR recentres: live moves.
@@ -762,7 +948,7 @@ mod tests {
             pos: [1.0, 0.0, 0.0],
             yaw: 0.5,
         };
-        let mut e = Engine::new(&rt, off);
+        let mut e = Engine::new(&rt, off, None);
         e.tick(&rt, &mut s, &frame(0.0));
         let recentred = Affine3A::from_translation(Vec3::new(2.0, 0.0, 2.0));
         *rt.live.borrow_mut() = (recentred, recentred);
@@ -813,7 +999,7 @@ mod tests {
         let rt = Fake::new(base());
         let mut s = settings();
         s.recenter.offsets = OnRecenter::Keep;
-        let mut e = Engine::new(&rt, Offset::ZERO);
+        let mut e = Engine::new(&rt, Offset::ZERO, None);
         let h = at(0.0, 1.0, 0.0);
         e.tick(
             &rt,
@@ -837,7 +1023,7 @@ mod tests {
             pos: [0.5, 0.0, 0.0],
             yaw: 0.0,
         };
-        let mut e = Engine::new(&rt, off);
+        let mut e = Engine::new(&rt, off, None);
         e.tick(&rt, &mut s, &frame(0.0));
         *rt.garbage.borrow_mut() = true;
         e.tick(
@@ -865,7 +1051,7 @@ mod tests {
         let rt = Fake::new(base());
         let mut s = settings();
         s.recenter.offsets = OnRecenter::Keep;
-        let mut e = Engine::new(&rt, Offset::ZERO);
+        let mut e = Engine::new(&rt, Offset::ZERO, None);
         let head = at(0.0, 1.7, 0.0);
         e.tick(
             &rt,
@@ -916,6 +1102,7 @@ mod tests {
                 pos: [0.5, 0.0, 0.0],
                 yaw: 0.0,
             },
+            None,
         );
         e.tick(&rt, &mut s, &frame(0.0));
         e.tick(
@@ -949,7 +1136,7 @@ mod tests {
     fn snap_turn_pivots_about_the_head() {
         let rt = Fake::new(base());
         let mut s = settings();
-        let mut e = Engine::new(&rt, Offset::ZERO);
+        let mut e = Engine::new(&rt, Offset::ZERO, None);
         let head = at(0.6, 1.7, 0.3);
         let before = rt.standing(head).translation;
         e.tick(
@@ -973,7 +1160,7 @@ mod tests {
     fn the_dashboard_freezes_movement() {
         let rt = Fake::new(base());
         let mut s = settings();
-        let mut e = Engine::new(&rt, Offset::ZERO);
+        let mut e = Engine::new(&rt, Offset::ZERO, None);
         e.tick(
             &rt,
             &mut s,
@@ -997,7 +1184,7 @@ mod tests {
     fn fix_floor_moves_the_room_floor_to_the_controller() {
         let rt = Fake::new(base());
         let mut s = settings();
-        let mut e = Engine::new(&rt, Offset::ZERO);
+        let mut e = Engine::new(&rt, Offset::ZERO, None);
         e.fix_floor();
         // Index controller lying face up, its origin 8 cm up: the floor is
         // 8 - 2.85 = 5.15 cm higher than SteamVR thinks.
@@ -1035,11 +1222,306 @@ mod tests {
                 pos: [2.0, 0.0, 0.0],
                 yaw: 0.0,
             },
+            None,
         );
         e.tick(&rt, &mut s, &frame(0.0));
         e.shutdown(&rt);
         assert!(!*rt.preview.borrow());
         assert!(rt.working.borrow().0.abs_diff_eq(base(), 1e-6));
         assert_eq!(*rt.commits.borrow(), 0);
+    }
+    /// Tester (Steam Frame): after a move, the dashboard opened in the
+    /// wrong place and couldn't be clicked: SteamVR places it from the
+    /// saved room setup, not the preview. Once still, the move is saved.
+    #[test]
+    fn a_settled_move_is_saved_without_a_jump() {
+        let rt = Fake::new(base());
+        let mut s = settings();
+        let mut e = Engine::new(&rt, Offset::ZERO, None);
+        e.tick(&rt, &mut s, &grab_frame(0.0, at(0.0, 1.0, -0.4), true));
+        e.tick(&rt, &mut s, &grab_frame(0.05, at(0.0, 1.0, 0.1), true));
+        e.tick(&rt, &mut s, &grab_frame(0.1, at(0.0, 1.0, 0.1), false));
+        assert_eq!(*rt.commits.borrow(), 0, "not saved the moment you let go");
+        let probe = at(0.3, 1.2, 0.7);
+        let seen = rt.standing(probe);
+        e.tick(&rt, &mut s, &frame(0.5));
+        assert_eq!(*rt.commits.borrow(), 1);
+        assert!(
+            !*rt.preview.borrow(),
+            "the saved room is what SteamVR shows"
+        );
+        let want = space::zero_poses(&base(), &base(), &e.offset).0;
+        assert!(rt.live.borrow().0.abs_diff_eq(want, 1e-5));
+        assert!(rt.standing(probe).abs_diff_eq(seen, 1e-5), "no jump");
+        assert!(s.offsets.room.is_some(), "remembered in case of a crash");
+        // Staying still doesn't write again.
+        e.tick(&rt, &mut s, &frame(1.0));
+        assert_eq!(*rt.commits.borrow(), 1);
+        // A new grab carries on from the saved room, no jump.
+        let h = at(0.0, 1.0, 0.0);
+        e.tick(&rt, &mut s, &grab_frame(1.1, h, true));
+        assert!(rt.standing(probe).abs_diff_eq(seen, 1e-5));
+    }
+
+    #[test]
+    fn shutdown_puts_the_room_back_after_a_save() {
+        let rt = Fake::new(base());
+        let mut s = settings();
+        let off = Offset {
+            pos: [1.5, 0.0, 0.0],
+            yaw: 0.3,
+        };
+        let mut e = Engine::new(&rt, off, None);
+        e.tick(&rt, &mut s, &frame(0.0));
+        e.tick(&rt, &mut s, &frame(0.5));
+        assert_eq!(*rt.commits.borrow(), 1);
+        e.shutdown(&rt);
+        assert!(rt.live.borrow().0.abs_diff_eq(base(), 1e-6));
+        assert!(!*rt.preview.borrow());
+        assert!(e.room().is_none());
+    }
+
+    #[test]
+    fn a_crashed_runs_moved_room_is_put_back() {
+        let moved = base() * Affine3A::from_translation(Vec3::new(3.0, 0.0, 0.0));
+        let rt = Fake::new(moved);
+        let left_over = Room {
+            standing: space::to_m34(&base()),
+            seated: space::to_m34(&base()),
+        };
+        let e = Engine::new(&rt, Offset::ZERO, Some(left_over));
+        assert!(rt.live.borrow().0.abs_diff_eq(base(), 1e-5));
+        assert!(rt.working.borrow().0.abs_diff_eq(base(), 1e-5));
+        assert!(e.status.ready);
+    }
+
+    #[test]
+    fn resetting_a_saved_offset_goes_straight_back() {
+        let rt = Fake::new(base());
+        let mut s = settings();
+        let off = Offset {
+            pos: [0.0, 0.0, 2.0],
+            yaw: 0.0,
+        };
+        let mut e = Engine::new(&rt, off, None);
+        e.tick(&rt, &mut s, &frame(0.0));
+        e.tick(&rt, &mut s, &frame(0.5));
+        let probe = at(0.0, 1.0, 0.0);
+        e.tick(
+            &rt,
+            &mut s,
+            &Frame {
+                reset_pressed: true,
+                ..frame(0.6)
+            },
+        );
+        // At once (preview of the plain room), saved shortly after.
+        assert!(rt
+            .standing(probe)
+            .abs_diff_eq(base().inverse() * probe, 1e-5));
+        e.tick(&rt, &mut s, &frame(1.0));
+        assert!(rt.live.borrow().0.abs_diff_eq(base(), 1e-6));
+        assert!(!*rt.preview.borrow());
+        assert!(s.offsets.room.is_none());
+    }
+    /// Steam Frame: zero-pose events kept arriving every 1.5 s from our
+    /// own preview/save. They must not move the base (or the saved
+    /// offset would be applied twice) nor clear the offset.
+    #[test]
+    fn our_own_zero_pose_echo_changes_nothing() {
+        for mode in [OnRecenter::Keep, OnRecenter::Reset] {
+            let rt = Fake::new(base());
+            let mut s = settings();
+            s.recenter.offsets = mode;
+            let off = Offset {
+                pos: [0.0, -0.2, 0.5],
+                yaw: 0.0,
+            };
+            let mut e = Engine::new(&rt, off, None);
+            e.tick(&rt, &mut s, &frame(0.0));
+            e.tick(&rt, &mut s, &frame(0.5));
+            let saved = rt.live.borrow().0;
+            let echo = |now| Frame {
+                zero_pose_reset: true,
+                ..frame(now)
+            };
+            e.tick(&rt, &mut s, &echo(0.6));
+            for k in 0..30 {
+                e.tick(&rt, &mut s, &frame(0.7 + k as f64 * 0.1));
+            }
+            assert_eq!(e.offset, off, "{mode:?}");
+            assert!(rt.live.borrow().0.abs_diff_eq(saved, 1e-5), "{mode:?}");
+            assert!(!*rt.preview.borrow(), "{mode:?}");
+        }
+    }
+
+    /// A headset that nudges the saved room (offset and all) while it
+    /// relocalises. The offset must stay the same size, not pile up.
+    #[test]
+    fn relocalising_keeps_a_saved_offset_the_same() {
+        let rt = Fake::new(base());
+        let mut s = settings();
+        s.recenter.offsets = OnRecenter::Keep;
+        let off = Offset {
+            pos: [0.5, -0.2, -0.7],
+            yaw: 0.3,
+        };
+        let mut e = Engine::new(&rt, off, None);
+        let f = frame;
+        e.tick(&rt, &mut s, &f(0.0));
+        e.tick(&rt, &mut s, &f(0.5));
+        assert_eq!(*rt.commits.borrow(), 1);
+        let probe = at(0.2, 1.0, 0.3);
+        let nudge = Affine3A::from_rotation_translation(
+            Quat::from_rotation_y(0.01),
+            Vec3::new(0.003, 0.0, -0.002),
+        );
+        let mut t = 1.0;
+        for _ in 0..5 {
+            {
+                let mut l = rt.live.borrow_mut();
+                *l = (nudge * l.0, nudge * l.1);
+            }
+            let want = rt.live.borrow().0;
+            e.tick(
+                &rt,
+                &mut s,
+                &Frame {
+                    zero_pose_reset: true,
+                    ..f(t)
+                },
+            );
+            for k in 1..20 {
+                e.tick(&rt, &mut s, &f(t + k as f64 * 0.1));
+            }
+            t += 2.0;
+            assert_eq!(e.offset, off);
+            assert!(
+                rt.live.borrow().0.abs_diff_eq(want, 1e-4),
+                "the nudged room stays as SteamVR set it"
+            );
+            assert!(!*rt.preview.borrow());
+        }
+        assert_eq!(*rt.commits.borrow(), 1, "no re-saving");
+        let _ = probe;
+        assert!(e.twist.turns().abs() < 0.05, "nudges aren't turns");
+    }
+
+    /// Steam Frame: a save is put straight back by the headset. Then
+    /// moves stay a preview, and the dashboard sees the plain room.
+    #[test]
+    fn a_headset_that_undoes_saves_gets_previews() {
+        let rt = Fake::new(base());
+        *rt.undo_saves.borrow_mut() = true;
+        let mut s = settings();
+        s.recenter.offsets = OnRecenter::Keep;
+        let off = Offset {
+            pos: [0.4, -0.8, -1.0],
+            yaw: 0.0,
+        };
+        let mut e = Engine::new(&rt, off, None);
+        e.tick(&rt, &mut s, &frame(0.0));
+        e.tick(&rt, &mut s, &frame(0.5));
+        // The save "worked", the headset put its room back and said so.
+        e.tick(
+            &rt,
+            &mut s,
+            &Frame {
+                zero_pose_reset: true,
+                ..frame(0.51)
+            },
+        );
+        for k in 0..30 {
+            e.tick(&rt, &mut s, &frame(0.6 + k as f64 * 0.1));
+        }
+        let probe = at(0.0, 1.0, 0.0);
+        let want = space::zero_poses(&base(), &base(), &off).0.inverse() * probe;
+        assert_eq!(e.offset, off, "never back to the floor");
+        assert!(*rt.preview.borrow());
+        assert!(rt.standing(probe).abs_diff_eq(want, 1e-4));
+        let saves = *rt.commits.borrow();
+        for k in 0..30 {
+            e.tick(&rt, &mut s, &frame(4.0 + k as f64 * 0.1));
+        }
+        assert_eq!(*rt.commits.borrow(), saves, "stops trying");
+        // The dashboard opens: the plain room, so it lands in reach.
+        assert!(e.preview_only());
+        e.tick(
+            &rt,
+            &mut s,
+            &Frame {
+                dashboard_open: true,
+                ..frame(8.0)
+            },
+        );
+        assert!(!*rt.preview.borrow());
+        e.tick(&rt, &mut s, &frame(9.0));
+        assert!(*rt.preview.borrow(), "back when it closes");
+        assert!(rt.standing(probe).abs_diff_eq(want, 1e-4));
+    }
+
+    #[test]
+    fn the_steam_frame_never_saves() {
+        let rt = Fake::new(base());
+        let mut s = settings();
+        let off = Offset {
+            pos: [0.0, -0.5, 0.0],
+            yaw: 0.0,
+        };
+        let mut e = Engine::new(&rt, off, None);
+        for k in 0..20 {
+            e.tick(
+                &rt,
+                &mut s,
+                &Frame {
+                    self_recentering: true,
+                    ..frame(k as f64 * 0.1)
+                },
+            );
+        }
+        assert_eq!(*rt.commits.borrow(), 0);
+        assert!(*rt.preview.borrow());
+        assert!(s.offsets.room.is_none());
+    }
+
+    /// Steam Frame, seen in the log: with the dashboard about, SteamVR's
+    /// room flips between the base and base + our offset by itself. Not
+    /// a recenter: the offset must not double.
+    #[test]
+    fn steamvr_adopting_our_preview_is_not_a_recenter() {
+        let rt = Fake::new(base());
+        let mut s = settings();
+        let off = Offset {
+            pos: [0.2, -0.3, -1.0],
+            yaw: 0.0,
+        };
+        let mut e = Engine::new(&rt, off, None);
+        let f = |now| Frame {
+            self_recentering: true,
+            ..frame(now)
+        };
+        e.tick(&rt, &mut s, &f(0.0));
+        let probe = at(0.0, 1.0, 0.0);
+        let want = space::zero_poses(&base(), &base(), &off).0.inverse() * probe;
+        let adopted = space::zero_poses(&base(), &base(), &off);
+        let mut t = 0.1;
+        for live in [adopted, (base(), base()), adopted, (base(), base())] {
+            *rt.live.borrow_mut() = live;
+            e.tick(
+                &rt,
+                &mut s,
+                &Frame {
+                    zero_pose_reset: true,
+                    ..f(t)
+                },
+            );
+            for k in 1..20 {
+                e.tick(&rt, &mut s, &f(t + k as f64 * 0.1));
+                assert!(*rt.preview.borrow(), "never dropped");
+                assert!(rt.standing(probe).abs_diff_eq(want, 1e-4), "never doubled");
+            }
+            t += 2.0;
+        }
+        assert_eq!(e.offset, off);
     }
 }

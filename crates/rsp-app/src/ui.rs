@@ -316,6 +316,11 @@ pub struct View<'a> {
     pub measuring_floor: bool,
     pub headset: &'a str,
     pub self_recentering: bool,
+    /// No cable: hide the twist counter and untwisting.
+    pub wireless: bool,
+    /// Moves are previews only (Steam Frame): the offset pauses while
+    /// the dashboard is open.
+    pub preview_only: bool,
     pub version: &'a str,
     /// OpenVR Advanced Settings: its settings file exists / SteamVR
     /// starts it (None = not installed in SteamVR).
@@ -560,7 +565,7 @@ fn header(ui: &mut egui::Ui, v: &View) {
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let t = v.status.turns;
-            if t.abs() >= 0.05 {
+            if !v.wireless && t.abs() >= 0.05 {
                 ui.label(body_muted(&format!(
                     "{:.1} turns {}",
                     t.abs(),
@@ -579,6 +584,9 @@ fn status_line(v: &View) -> (Color32, String) {
     }
     if !st.ready {
         return (FG_MUTED, "Waiting for SteamVR's room setup…".into());
+    }
+    if v.preview_only && !v.offset.is_zero() {
+        return (ACCENT, "Offset paused while the dashboard is open".into());
     }
     match st.grabbing {
         Some(Side::Left) => (ACCENT, "Moving with your left hand".into()),
@@ -667,6 +675,9 @@ fn move_page(ui: &mut egui::Ui, s: &mut Settings, v: &View, out: &mut Vec<Action
             if changed {
                 out.push(Action::SetOffset(o));
             }
+            if v.preview_only {
+                note(ui, "Paused while this dashboard is open, back when you close it. The Steam Frame keeps its own room setup and puts it back if an app changes it, so your offset is shown on top of it instead. SteamVR places the dashboard from that room setup, so with the offset showing it would open out of reach.");
+            }
         });
         card(&mut c[1], icons::HEADSET, "When SteamVR recenters", |ui| {
             ui.horizontal(|ui| {
@@ -712,6 +723,9 @@ fn turn_page(ui: &mut egui::Ui, s: &mut Settings, v: &View, out: &mut Vec<Action
                 out.push(Action::SetOffset(o));
             }
         });
+        if v.wireless {
+            return;
+        }
         card(&mut c[1], icons::CABLE, "Cable", |ui| {
             let t = v.status.turns;
             let dir = if t >= 0.0 { "left" } else { "right" };
@@ -751,7 +765,7 @@ fn floor_page(ui: &mut egui::Ui, s: &mut Settings, v: &View, out: &mut Vec<Actio
     });
 }
 
-fn autoturn_page(ui: &mut egui::Ui, s: &mut Settings, _v: &View) {
+fn autoturn_page(ui: &mut egui::Ui, s: &mut Settings, v: &View) {
     let a = &mut s.autoturn;
     ui.columns(2, |c| {
         card(&mut c[0], icons::AUTOTURN, "Auto-turn", |ui| {
@@ -766,6 +780,9 @@ fn autoturn_page(ui: &mut egui::Ui, s: &mut Settings, _v: &View) {
             }
             note(ui, "Keep walking \"forward\" in the game and you walk along the wall in your room.");
         });
+        if v.wireless {
+            return;
+        }
         card(&mut c[1], icons::CABLE, "Untwist the cable", |ui| {
             slider_row(ui, "After", egui::Slider::new(&mut a.untangle_turns, 0.5..=5.0).step_by(0.5).suffix(" turns"));
             note(ui, "Facing a wall with the cable twisted this much, auto-turn turns you the way that unwinds it.");
@@ -809,6 +826,8 @@ mod tests {
                 measuring_floor: false,
                 headset: "index",
                 self_recentering: false,
+                wireless: false,
+                preview_only: false,
                 version: "0.1.0",
                 ovras_settings: true,
                 ovras_autolaunch: Some(true),
@@ -866,6 +885,8 @@ mod tests {
                     measuring_floor: false,
                     headset: "index",
                     self_recentering: false,
+                    wireless: false,
+                    preview_only: false,
                     version: "0.1.0",
                     ovras_settings: true,
                     ovras_autolaunch: self.ovras_autolaunch,

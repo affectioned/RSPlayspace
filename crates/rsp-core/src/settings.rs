@@ -149,7 +149,8 @@ impl Default for AutoTurnCfg {
             speed_dps: 450.0,
             corner_angle: true,
             untangle_deg: 15.0,
-            untangle_turns: 1.0,
+            // One turn came up all the time, even wired (tester).
+            untangle_turns: 2.0,
         }
     }
 }
@@ -164,6 +165,14 @@ pub struct FloorCfg {
     pub original: Option<crate::space::M34>,
 }
 
+/// SteamVR's zero poses (row-major 3x4), standing and seated.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Room {
+    pub standing: crate::space::M34,
+    pub seated: crate::space::M34,
+}
+
 /// A named offset.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -172,14 +181,29 @@ pub struct Profile {
     pub offset: Offset,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OffsetsCfg {
-    /// Put the last offset back when the app starts.
+    /// Put the last offset back when the app starts. On by default
+    /// (tester: "it resets me to initial position" every session).
     pub restore: bool,
     pub last: Offset,
+    /// While an offset is saved into SteamVR's room setup: the room setup
+    /// without it. A run that crashed puts this back at the next start.
+    pub room: Option<Room>,
     /// Must stay last: TOML arrays of tables follow plain tables.
     pub profiles: Vec<Profile>,
+}
+
+impl Default for OffsetsCfg {
+    fn default() -> Self {
+        OffsetsCfg {
+            restore: true,
+            last: Offset::default(),
+            room: None,
+            profiles: Vec::new(),
+        }
+    }
 }
 
 impl Settings {
