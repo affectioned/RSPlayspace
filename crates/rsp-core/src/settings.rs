@@ -1,0 +1,267 @@
+//! settings.toml: everything the user can change, with defaults.
+
+use crate::space::Offset;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub grab: GrabCfg,
+    pub turn: TurnCfg,
+    pub recenter: RecenterCfg,
+    pub autoturn: AutoTurnCfg,
+    pub floor: FloorCfg,
+    pub offsets: OffsetsCfg,
+}
+
+/// Grab the world with a controller and pull it (space drag).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GrabCfg {
+    pub left: bool,
+    pub right: bool,
+    /// Turn the world with the hand's heading while grabbing.
+    pub turn_with_hand: bool,
+    /// Movement multiplier (1 = the world follows the hand exactly).
+    pub speed: f32,
+    pub lock_x: bool,
+    pub lock_y: bool,
+    pub lock_z: bool,
+    /// Show the chaperone bounds while the playspace is moving.
+    pub show_bounds: bool,
+}
+
+impl Default for GrabCfg {
+    fn default() -> Self {
+        Self {
+            left: true,
+            right: true,
+            turn_with_hand: true,
+            speed: 1.0,
+            lock_x: false,
+            lock_y: false,
+            lock_z: false,
+            show_bounds: false,
+        }
+    }
+}
+
+/// Where turns pivot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Pivot {
+    /// About you: your head stays put while the world turns.
+    #[default]
+    Head,
+    /// About the playspace centre.
+    Center,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TurnCfg {
+    /// Snap turn step, degrees.
+    pub snap_deg: f32,
+    /// Smooth turn speed, degrees per second.
+    pub smooth_dps: f32,
+    pub pivot: Pivot,
+}
+
+impl Default for TurnCfg {
+    fn default() -> Self {
+        Self {
+            snap_deg: 45.0,
+            smooth_dps: 90.0,
+            pivot: Pivot::Head,
+        }
+    }
+}
+
+/// What a SteamVR recenter (zero-pose reset) does to your offset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnRecenter {
+    /// Keep it on headsets that recenter by themselves (Steam Frame and
+    /// other inside-out headsets that relocalise); reset it elsewhere.
+    #[default]
+    Auto,
+    /// A recenter puts you back at the room setup's centre.
+    Reset,
+    /// The offset survives recenters.
+    Keep,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecenterCfg {
+    pub offsets: OnRecenter,
+    /// Keep mode: re-apply the offset once recenters have stopped for
+    /// this long (a relocalising headset sends them in bursts).
+    pub quiet_ms: u32,
+}
+
+impl Default for RecenterCfg {
+    fn default() -> Self {
+        Self {
+            offsets: OnRecenter::Auto,
+            quiet_ms: 1500,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TurnStyle {
+    Snap,
+    #[default]
+    Smooth,
+}
+
+/// Turn the world when you walk up to a wall (and untwist the cable).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoTurnCfg {
+    pub enabled: bool,
+    /// Turn when a wall is this close, metres.
+    pub distance: f32,
+    /// Re-arm once you're this much further away again, metres.
+    pub rearm: f32,
+    pub style: TurnStyle,
+    /// Smooth style: degrees per second.
+    pub speed_dps: f32,
+    /// In a corner, turn by the corner's angle instead of 90°.
+    pub corner_angle: bool,
+    /// Untwist the cable: when facing a wall within this many degrees
+    /// and twisted more than `untangle_turns`, turn the unwinding way.
+    pub untangle_deg: f32,
+    pub untangle_turns: f32,
+}
+
+impl Default for AutoTurnCfg {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            distance: 0.4,
+            rearm: 0.15,
+            style: TurnStyle::Smooth,
+            speed_dps: 450.0,
+            corner_angle: true,
+            untangle_deg: 15.0,
+            untangle_turns: 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FloorCfg {
+    /// The last floor fix, metres (shown on the Undo button).
+    pub last_fix: Option<f32>,
+    /// The room setup's standing zero pose before the first fix (row-
+    /// major 3x4). Undo puts exactly this back.
+    pub original: Option<crate::space::M34>,
+}
+
+/// A named offset.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Profile {
+    pub name: String,
+    pub offset: Offset,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OffsetsCfg {
+    /// Put the last offset back when the app starts.
+    pub restore: bool,
+    pub last: Offset,
+    /// Must stay last: TOML arrays of tables follow plain tables.
+    pub profiles: Vec<Profile>,
+}
+
+impl Settings {
+    /// `%APPDATA%\RSPlayspace` (falls back to the working directory).
+    pub fn dir() -> PathBuf {
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("RSPlayspace")
+    }
+
+    pub fn path() -> PathBuf {
+        Self::dir().join("settings.toml")
+    }
+
+    /// Missing file = defaults. A broken file is kept aside and replaced.
+    pub fn load(path: &Path) -> Settings {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Settings::default();
+        };
+        match toml::from_str(&text) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("{} is broken ({e}); starting from defaults", path.display());
+                let _ = std::fs::rename(path, path.with_extension("toml.broken"));
+                Settings::default()
+            }
+        }
+    }
+
+    /// Write atomically (temp file + rename).
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
+        }
+        let text = toml::to_string_pretty(self).context("serialising settings")?;
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
+        std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_through_toml() {
+        let mut s = Settings::default();
+        s.grab.lock_y = true;
+        s.recenter.offsets = OnRecenter::Keep;
+        s.offsets.profiles.push(Profile {
+            name: "desk".into(),
+            offset: Offset {
+                pos: [0.1, 0.0, -0.5],
+                yaw: 1.0,
+            },
+        });
+        s.floor.last_fix = Some(0.03);
+        let text = toml::to_string_pretty(&s).unwrap();
+        assert_eq!(toml::from_str::<Settings>(&text).unwrap(), s);
+    }
+
+    #[test]
+    fn missing_fields_take_defaults() {
+        let s: Settings = toml::from_str("[grab]\nleft = false\n").unwrap();
+        assert!(!s.grab.left && s.grab.right);
+        assert_eq!(s.turn.snap_deg, 45.0);
+        assert_eq!(s.recenter.quiet_ms, 1500);
+    }
+
+    #[test]
+    fn a_broken_file_is_set_aside() {
+        let dir = std::env::temp_dir().join(format!("rsp-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("settings.toml");
+        std::fs::write(&p, "grab = [[[").unwrap();
+        assert_eq!(Settings::load(&p), Settings::default());
+        assert!(p.with_extension("toml.broken").exists());
+        Settings::default().save(&p).unwrap();
+        assert_eq!(Settings::load(&p), Settings::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

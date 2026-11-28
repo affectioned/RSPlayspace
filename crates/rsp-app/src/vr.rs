@@ -1,0 +1,427 @@
+//! The VR loop: one engine tick per compositor frame, plus our tab in
+//! the SteamVR dashboard (drawn only while it's open and changing).
+
+use crate::gpu::{Gpu, Panel};
+use crate::ui::{Action, Page, View};
+use anyhow::{Context, Result};
+use glam::Affine3A;
+use rsp_core::engine::{Engine, Frame, Pad, Runtime};
+use rsp_core::settings::{Profile, Settings};
+use rsp_core::space::{from_m34, to_m34, Offset};
+use rsp_openvr::chaperone::Universe;
+use rsp_openvr::{Chaperone, ChaperoneSetup, ConfigFile, Hand, HmdMatrix34_t, OpenVr};
+use std::path::Path;
+use std::time::{Duration, Instant};
+use tracing::{info, warn};
+
+pub const APP_KEY: &str = "rsplayspace.overlay";
+pub const DASH_KEY: &str = "rsplayspace.dashboard";
+
+/// Dashboard texture: 1500 × 900 px at 1.5 px/pt = 1000 × 600 pt.
+const DASH_PX: [u32; 2] = [1500, 900];
+const DASH_PPP: f32 = 1.5;
+
+const MANIFEST: &[(&str, &str)] = &[
+    ("actions.json", include_str!("../steamvr/actions.json")),
+    (
+        "bindings_knuckles.json",
+        include_str!("../steamvr/bindings_knuckles.json"),
+    ),
+    (
+        "bindings_oculus_touch.json",
+        include_str!("../steamvr/bindings_oculus_touch.json"),
+    ),
+    (
+        "bindings_vive_controller.json",
+        include_str!("../steamvr/bindings_vive_controller.json"),
+    ),
+    (
+        "bindings_holographic_controller.json",
+        include_str!("../steamvr/bindings_holographic_controller.json"),
+    ),
+    (
+        "bindings_frame_controller.json",
+        include_str!("../steamvr/bindings_frame_controller.json"),
+    ),
+];
+const ICON: &[u8] = include_bytes!("../assets/icon.png");
+
+/// SteamVR's chaperone, as the engine sees it.
+struct Steam<'a> {
+    setup: ChaperoneSetup<'a>,
+    chaperone: Chaperone<'a>,
+}
+
+fn m(a: &Affine3A) -> HmdMatrix34_t {
+    HmdMatrix34_t { m: to_m34(a) }
+}
+
+impl Runtime for Steam<'_> {
+    fn working_zero(&self) -> (Option<Affine3A>, Option<Affine3A>) {
+        let r = |u| self.setup.working_zero_pose(u).map(|p| from_m34(&p.m));
+        (r(Universe::Standing), r(Universe::Seated))
+    }
+    fn set_working_zero(&self, standing: &Affine3A, seated: &Affine3A) {
+        self.setup
+            .set_working_zero_pose(Universe::Seated, &m(seated));
+        self.setup
+            .set_working_zero_pose(Universe::Standing, &m(standing));
+    }
+    fn show_preview(&self, on: bool) {
+        self.setup.show_preview(on);
+    }
+    fn revert(&self) {
+        self.setup.revert();
+    }
+    fn commit_live(&self) -> bool {
+        self.setup.commit(ConfigFile::Live)
+    }
+    fn live_bounds(&self) -> Vec<[[f32; 3]; 4]> {
+        self.setup
+            .live_bounds()
+            .iter()
+            .map(|q| q.vCorners.map(|c| c.v))
+            .collect()
+    }
+    fn force_bounds(&self, on: bool) {
+        self.chaperone.force_bounds_visible(on);
+    }
+}
+
+/// The .vrmanifest that makes this a SteamVR overlay app, started with
+/// SteamVR (auto-launch is on the first time; the user decides after).
+fn register(vr: &OpenVr, dir: &Path, actions: &Path) {
+    let Ok(exe) = std::env::current_exe() else {
+        return warn!("can't find our own exe; no auto-launch");
+    };
+    let doc = serde_json::json!({
+        "source": "builtin",
+        "applications": [{
+            "app_key": APP_KEY,
+            "launch_type": "binary",
+            "binary_path_windows": exe.to_string_lossy(),
+            "arguments": "",
+            "is_dashboard_overlay": true,
+            "action_manifest_path": actions.to_string_lossy(),
+            "strings": { "en_us": {
+                "name": "RSPlayspace",
+                "description": "Move, turn and level your playspace"
+            } }
+        }]
+    });
+    let path = dir.join("rsplayspace.vrmanifest");
+    if let Err(e) = std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&doc).unwrap_or_default(),
+    ) {
+        return warn!("writing {}: {e}", path.display());
+    }
+    match vr.register_app(&path, APP_KEY) {
+        Ok(r) => info!(
+            "registered with SteamVR (auto-launch {})",
+            if r.auto_launch { "on" } else { "off" }
+        ),
+        Err(e) => warn!("SteamVR registration failed: {e}"),
+    }
+}
+
+fn write_files(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    for (name, body) in MANIFEST {
+        std::fs::write(dir.join(name), body)?;
+    }
+    std::fs::write(dir.join("icon.png"), ICON)
+}
+
+struct Actions {
+    grab: rsp_openvr::Action,
+    snap_l: rsp_openvr::Action,
+    snap_r: rsp_openvr::Action,
+    smooth_l: rsp_openvr::Action,
+    smooth_r: rsp_openvr::Action,
+    reset: rsp_openvr::Action,
+    autoturn: rsp_openvr::Action,
+}
+
+/// Headsets that recenter on their own while you play (inside-out
+/// tracking relocalising), so a recenter must not wipe the offset.
+fn self_recentering(identity: &str) -> bool {
+    identity.contains("frame")
+}
+
+pub fn run(settings_path: &Path, mut s: Settings) -> Result<()> {
+    let vr = OpenVr::init().context("starting OpenVR")?;
+    let system = vr.system().context("IVRSystem")?;
+    let overlay = vr.overlay().context("IVROverlay")?;
+    let steam = Steam {
+        setup: vr.chaperone_setup().context("IVRChaperoneSetup")?,
+        chaperone: vr.chaperone().context("IVRChaperone")?,
+    };
+
+    let dir = Settings::dir().join("steamvr");
+    write_files(&dir).context("writing the SteamVR files")?;
+    let actions_path = dir.join("actions.json");
+    register(&vr, &dir, &actions_path);
+    let input = vr
+        .input(&actions_path, "/actions/main")
+        .context("SteamVR Input")?;
+    let a = |n: &str| input.action(&format!("/actions/main/in/{n}"));
+    let act = Actions {
+        grab: a("Grab")?,
+        snap_l: a("SnapTurnLeft")?,
+        snap_r: a("SnapTurnRight")?,
+        smooth_l: a("SmoothTurnLeft")?,
+        smooth_r: a("SmoothTurnRight")?,
+        reset: a("ResetOffset")?,
+        autoturn: a("AutoTurnToggle")?,
+    };
+
+    let gpu = Gpu::new()?;
+    let mut panel = Panel::new(&gpu, DASH_PX, DASH_PPP, true)?;
+    let (dash, thumb) = overlay
+        .create_dashboard(DASH_KEY, "RSPlayspace")
+        .context("creating the dashboard tab")?;
+    let pts = panel.points();
+    overlay.set_width(dash, 2.4)?;
+    overlay.set_mouse_input(dash, pts.x, pts.y)?;
+    if let Err(e) = overlay.set_from_file(thumb, &dir.join("icon.png")) {
+        warn!("dashboard icon: {e}");
+    }
+
+    let start_offset = if s.offsets.restore {
+        s.offsets.last
+    } else {
+        Offset::ZERO
+    };
+    let mut engine = Engine::new(&steam, start_offset);
+    let mut page = Page::default();
+    let mut identity = system.hmd_identity();
+    let mut pads = [Pad::Other; 2];
+    let mut last_props = Instant::now() - Duration::from_secs(10);
+    info!("headset: {identity}");
+
+    let t0 = Instant::now();
+    let mut last_frame = 0u64;
+    let mut dirty_ui = true;
+    let mut next_ui: Option<Instant> = Some(Instant::now());
+    let mut saved = s.clone();
+    let mut save_at: Option<Instant> = None;
+    let mut dashboard_open = overlay.is_dashboard_visible();
+    let mut pending_ui: Vec<egui::Event> = Vec::new();
+
+    loop {
+        // ── Pace to the compositor: one tick per frame.
+        wait_for_frame(&system, &mut last_frame);
+
+        let ev = system.poll_events();
+        if ev.quit {
+            info!("SteamVR is closing");
+            break;
+        }
+        if let Some(open) = ev.dashboard {
+            dashboard_open = open;
+            dirty_ui = true;
+        }
+        if last_props.elapsed() > Duration::from_secs(2) {
+            last_props = Instant::now();
+            let id = system.hmd_identity();
+            if id != identity {
+                info!("headset: {id}");
+                identity = id;
+            }
+            for (i, h) in [Hand::Left, Hand::Right].into_iter().enumerate() {
+                pads[i] = system
+                    .hand_index(h)
+                    .and_then(|d| system.controller_type(d))
+                    .map(|t| Pad::from_type(&t))
+                    .unwrap_or_default();
+            }
+        }
+
+        input.update();
+        let held = |h| input.digital(act.grab, Some(h)).held();
+        let pressed = |x| input.digital(x, None).pressed();
+        let poses = system.raw_poses();
+        let raw = |p: Option<HmdMatrix34_t>| p.map(|p| from_m34(&p.m));
+        let smooth = input.digital(act.smooth_l, None).held() as i32 as f32
+            - input.digital(act.smooth_r, None).held() as i32 as f32;
+        let frame = Frame {
+            now: t0.elapsed().as_secs_f64(),
+            hmd: raw(poses.hmd),
+            hands: poses.hands.map(raw),
+            pads,
+            grab: [held(Hand::Left), held(Hand::Right)],
+            snap: pressed(act.snap_l) as i32 - pressed(act.snap_r) as i32,
+            smooth,
+            reset_pressed: pressed(act.reset),
+            autoturn_toggle: pressed(act.autoturn),
+            zero_pose_reset: ev.zero_pose_reset,
+            room_setup_started: ev.room_setup_started,
+            room_setup_committed: ev.room_setup_committed,
+            dashboard_open,
+            self_recentering: self_recentering(&identity),
+        };
+        let before = (engine.offset, engine.status.clone());
+        engine.tick(&steam, &mut s, &frame);
+        if (engine.offset, engine.status.clone()) != before {
+            dirty_ui = true;
+        }
+
+        // ── Dashboard tab: input, then draw if anything changed.
+        for e in overlay.mouse_events(dash, pts.y) {
+            use rsp_openvr::MouseKind as K;
+            let mouse_pos = egui::pos2(e.x, e.y);
+            let button = match e.button {
+                2 => egui::PointerButton::Secondary,
+                4 => egui::PointerButton::Middle,
+                _ => egui::PointerButton::Primary,
+            };
+            match e.kind {
+                K::Move => pending_ui.push(egui::Event::PointerMoved(mouse_pos)),
+                K::Down | K::Up => pending_ui.push(egui::Event::PointerButton {
+                    pos: mouse_pos,
+                    button,
+                    pressed: e.kind == K::Down,
+                    modifiers: Default::default(),
+                }),
+                K::Leave => pending_ui.push(egui::Event::PointerGone),
+                K::Scroll(dx, dy) => {
+                    pending_ui.push(egui::Event::Scroll(egui::vec2(dx, dy) * 40.0))
+                }
+                K::Enter => {}
+            }
+        }
+        let shown = dashboard_open && overlay.is_active_dashboard(dash);
+        let due = next_ui.is_some_and(|t| Instant::now() >= t);
+        if shown && (dirty_ui || due || !pending_ui.is_empty()) {
+            let raw_in = egui::RawInput {
+                time: Some(frame.now),
+                events: std::mem::take(&mut pending_ui),
+                ..Default::default()
+            };
+            let view = View {
+                status: &engine.status,
+                offset: engine.offset,
+                measuring_floor: engine.measuring_floor(),
+                headset: &identity,
+                self_recentering: frame.self_recentering,
+                version: env!("CARGO_PKG_VERSION"),
+            };
+            let mut acts = Vec::new();
+            let repaint = panel.render(&gpu, raw_in, |ctx| acts = page.show(ctx, &mut s, &view));
+            // SAFETY: the resource and queue belong to `panel`, alive here.
+            unsafe {
+                if let Err(e) = overlay.set_texture_d3d12(dash, panel.raw.0, panel.raw.1) {
+                    warn!("dashboard texture: {e}");
+                }
+            }
+            next_ui = repaint.map(|d| Instant::now() + d.max(Duration::from_millis(16)));
+            dirty_ui = !acts.is_empty();
+            for act in acts {
+                handle(act, &mut engine, &steam, &mut s);
+            }
+        } else if !shown {
+            pending_ui.clear();
+            dirty_ui = true;
+        }
+
+        // ── Save settings a second after the last change.
+        if s != saved {
+            save_at.get_or_insert(Instant::now() + Duration::from_secs(1));
+            if save_at.is_some_and(|t| Instant::now() >= t) && engine.status.grabbing.is_none() {
+                if let Err(e) = s.save(settings_path) {
+                    warn!("saving settings: {e:#}");
+                }
+                saved = s.clone();
+                save_at = None;
+            }
+        }
+    }
+
+    engine.shutdown(&steam);
+    if s != saved {
+        let _ = s.save(settings_path);
+    }
+    let _ = overlay.destroy(dash);
+    info!("clean exit");
+    Ok(())
+}
+
+fn handle(act: Action, engine: &mut Engine, steam: &Steam, s: &mut Settings) {
+    match act {
+        Action::ResetOffset => engine.reset_offset(),
+        Action::SetOffset(o) => engine.offset = o,
+        Action::FixFloor => engine.fix_floor(),
+        Action::UndoFloor => engine.undo_floor(steam, s),
+        Action::Recenter => {
+            steam.chaperone.recenter(Universe::Seated);
+            steam.chaperone.recenter(Universe::Standing);
+        }
+        Action::ResetTurns => engine.twist.reset(),
+        Action::SaveProfile(name) => {
+            s.offsets.profiles.retain(|p| p.name != name);
+            s.offsets.profiles.push(Profile {
+                name,
+                offset: engine.offset,
+            });
+        }
+        Action::LoadProfile(i) => {
+            if let Some(p) = s.offsets.profiles.get(i) {
+                engine.offset = p.offset;
+            }
+        }
+        Action::DeleteProfile(i) => {
+            if i < s.offsets.profiles.len() {
+                s.offsets.profiles.remove(i);
+            }
+        }
+    }
+}
+
+/// Sleep until the compositor starts a new frame (about one display
+/// refresh); 20 ms at most, so a stalled compositor doesn't stall us.
+fn wait_for_frame(system: &rsp_openvr::System, last: &mut u64) {
+    let started = Instant::now();
+    loop {
+        match system.vsync() {
+            Some((_, frame)) if frame != *last => {
+                *last = frame;
+                return;
+            }
+            Some((since, _)) => {
+                let hz = system.display_hz().unwrap_or(90.0);
+                let left = (1.0 / hz - since).clamp(0.0005, 0.011);
+                std::thread::sleep(Duration::from_secs_f32(left));
+            }
+            None => std::thread::sleep(Duration::from_millis(5)),
+        }
+        if started.elapsed() > Duration::from_millis(20) {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn spots_self_recentering_headsets() {
+        assert!(super::self_recentering("steam frame valve"));
+        assert!(!super::self_recentering("index valve knuckles"));
+    }
+
+    #[test]
+    fn bindings_parse_and_cover_every_action() {
+        let m: serde_json::Value = serde_json::from_str(super::MANIFEST[0].1).unwrap();
+        let n = m["actions"].as_array().unwrap().len();
+        assert_eq!(n, 7);
+        for (name, body) in &super::MANIFEST[1..] {
+            let b: serde_json::Value = serde_json::from_str(body).unwrap();
+            let src = b["bindings"]["/actions/main"]["sources"]
+                .as_array()
+                .unwrap();
+            assert_eq!(src.len(), 2, "{name}");
+            // Never "double" for a held action: SteamVR only pulses it.
+            assert!(src.iter().all(|s| s["mode"] == "button"), "{name}");
+        }
+    }
+}

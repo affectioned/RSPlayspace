@@ -1,0 +1,157 @@
+//! RSPlayspace: move, turn and level your SteamVR playspace.
+//!
+//! - no flags: run with SteamVR (it's an overlay app; SteamVR starts it).
+//! - `--screenshot <dir>`: render every settings tab to PNGs, no headset.
+
+// A GUI app: never opens a console window.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod gpu;
+mod ui;
+mod vr;
+
+use anyhow::{Context, Result};
+use rsp_core::settings::Settings;
+use std::path::{Path, PathBuf};
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    init_logging();
+    let r = match args.first().map(String::as_str) {
+        Some("--screenshot") => screenshots(Path::new(
+            args.get(1).map(String::as_str).unwrap_or("screenshots"),
+        )),
+        Some("--version") => {
+            println!("rsplayspace {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        _ => run_vr(),
+    };
+    if let Err(e) = r {
+        tracing::error!("{e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run_vr() -> Result<()> {
+    let Some(_one) = single_instance() else {
+        tracing::info!("already running");
+        return Ok(());
+    };
+    let path = Settings::path();
+    let s = Settings::load(&path);
+    tracing::info!(
+        "RSPlayspace {} starting; settings {}",
+        env!("CARGO_PKG_VERSION"),
+        path.display()
+    );
+    vr::run(&path, s)
+}
+
+/// Log to `%APPDATA%\RSPlayspace\rsplayspace.log` (fresh each run) and
+/// stderr. `RUST_LOG` overrides the level.
+fn init_logging() {
+    use tracing_subscriber::{fmt, prelude::*, EnvFilter};
+    let dir = Settings::dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let file = std::fs::File::create(dir.join("rsplayspace.log")).ok();
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let reg = tracing_subscriber::registry()
+        .with(filter)
+        .with(fmt::layer().with_writer(std::io::stderr));
+    match file {
+        Some(f) => reg
+            .with(
+                fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(std::sync::Mutex::new(f)),
+            )
+            .init(),
+        None => reg.init(),
+    }
+}
+
+/// Two copies would fight over the playspace: only the first one runs.
+#[cfg(windows)]
+fn single_instance() -> Option<windows::Win32::Foundation::HANDLE> {
+    use windows::core::w;
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+    // SAFETY: a named mutex, held (never closed) for the process lifetime.
+    unsafe {
+        let h = CreateMutexW(None, true, w!("Local\\RSPlayspace.single-instance")).ok()?;
+        let exists =
+            GetLastError().err().map(|e| e.code()) == Some(ERROR_ALREADY_EXISTS.to_hresult());
+        (!exists).then_some(h)
+    }
+}
+
+#[cfg(not(windows))]
+fn single_instance() -> Option<()> {
+    Some(())
+}
+
+/// Every tab as a PNG (store pictures, and checking the UI without VR).
+fn screenshots(dir: &Path) -> Result<()> {
+    use rsp_core::engine::Status;
+    use rsp_core::space::Offset;
+    std::fs::create_dir_all(dir)?;
+    let g = gpu::Gpu::new()?;
+    let mut s = Settings::default();
+    s.offsets.profiles.push(rsp_core::settings::Profile {
+        name: "Desk".into(),
+        offset: Offset {
+            pos: [-0.4, 0.0, 1.1],
+            yaw: 0.5,
+        },
+    });
+    s.floor.last_fix = Some(0.023);
+    let status = Status {
+        ready: true,
+        turns: 1.6,
+        ..Default::default()
+    };
+    let offset = Offset {
+        pos: [-0.3, 0.05, 1.2],
+        yaw: 0.26,
+    };
+    let tabs = [
+        (ui::Tab::Move, "move"),
+        (ui::Tab::Turn, "turn"),
+        (ui::Tab::Floor, "floor"),
+        (ui::Tab::AutoTurn, "autoturn"),
+        (ui::Tab::Profiles, "profiles"),
+    ];
+    let mut written: Vec<PathBuf> = Vec::new();
+    for (tab, name) in tabs {
+        let mut panel = gpu::Panel::new(&g, [1500, 900], 1.5, false)?;
+        let mut page = ui::Page::on(tab);
+        let view = ui::View {
+            status: &status,
+            offset,
+            measuring_floor: false,
+            headset: "valve index",
+            self_recentering: false,
+            version: env!("CARGO_PKG_VERSION"),
+        };
+        // Twice: egui lays out on the first frame.
+        for _ in 0..2 {
+            panel.render(&g, egui::RawInput::default(), |ctx| {
+                page.show(ctx, &mut s, &view);
+            });
+        }
+        let rgba = panel.read_rgba(&g);
+        let path = dir.join(format!("{name}.png"));
+        let f =
+            std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(f), panel.size[0], panel.size[1]);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header()?.write_image_data(&rgba)?;
+        written.push(path);
+    }
+    for p in written {
+        println!("{}", p.display());
+    }
+    Ok(())
+}

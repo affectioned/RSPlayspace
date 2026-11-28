@@ -1,0 +1,80 @@
+{
+  "default_bindings": [
+    {
+      "controller_type": "knuckles",
+      "binding_url": "bindings_knuckles.json"
+    },
+    {
+      "controller_type": "oculus_touch",
+      "binding_url": "bindings_oculus_touch.json"
+    },
+    {
+      "controller_type": "vive_controller",
+      "binding_url": "bindings_vive_controller.json"
+    },
+    {
+      "controller_type": "holographic_controller",
+      "binding_url": "bindings_holographic_controller.json"
+    },
+    {
+      "controller_type": "frame_controller",
+      "binding_url": "bindings_frame_controller.json"
+    }
+  ],
+  "actions": [
+    {
+      "name": "/actions/main/in/Grab",
+      "type": "boolean",
+      "requirement": "suggested"
+    },
+    {
+      "name": "/actions/main/in/SnapTurnLeft",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/main/in/SnapTurnRight",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/main/in/SmoothTurnLeft",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/main/in/SmoothTurnRight",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/main/in/ResetOffset",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/main/in/AutoTurnToggle",
+      "type": "boolean",
+      "requirement": "optional"
+    }
+  ],
+  "action_sets": [
+    {
+      "name": "/actions/main",
+      "usage": "leftright"
+    }
+  ],
+  "localization": [
+    {
+      "language_tag": "en_US",
+      "/actions/main": "RSPlayspace",
+      "/actions/main/in/Grab": "Grab the world (hold)",
+      "/actions/main/in/SnapTurnLeft": "Snap turn left",
+      "/actions/main/in/SnapTurnRight": "Snap turn right",
+      "/actions/main/in/SmoothTurnLeft": "Smooth turn left (hold)",
+      "/actions/main/in/SmoothTurnRight": "Smooth turn right (hold)",
+      "/actions/main/in/ResetOffset": "Reset offset",
+      "/actions/main/in/AutoTurnToggle": "Auto-turn on / off"
+    }
+  ]
+}

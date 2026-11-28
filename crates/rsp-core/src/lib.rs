@@ -1,0 +1,7 @@
+//! RSPlayspace core: playspace math, rules and settings. No OpenVR here,
+//! so all of it is unit tested.
+
+pub mod autoturn;
+pub mod engine;
+pub mod settings;
+pub mod space;

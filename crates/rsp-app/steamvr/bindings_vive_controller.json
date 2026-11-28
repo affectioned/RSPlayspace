@@ -1,0 +1,29 @@
+{
+  "controller_type": "vive_controller",
+  "name": "RSPlayspace defaults",
+  "description": "Hold application_menu / application_menu to grab the world",
+  "bindings": {
+    "/actions/main": {
+      "sources": [
+        {
+          "path": "/user/hand/left/input/application_menu",
+          "mode": "button",
+          "inputs": {
+            "click": {
+              "output": "/actions/main/in/grab"
+            }
+          }
+        },
+        {
+          "path": "/user/hand/right/input/application_menu",
+          "mode": "button",
+          "inputs": {
+            "click": {
+              "output": "/actions/main/in/grab"
+            }
+          }
+        }
+      ]
+    }
+  }
+}
