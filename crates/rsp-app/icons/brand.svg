@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+  <!-- RSPlayspace mark: a playspace floor, and the space above it
+       moving. Drawn white; tinted at runtime. -->
+  <ellipse cx="24" cy="33" rx="18" ry="8" stroke="#FFFFFF" stroke-width="3" opacity="0.45"/>
+  <path d="M24 33V9M16.5 16.5L24 9l7.5 7.5" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="24" cy="33" r="2.6" fill="#FFFFFF"/>
+</svg>

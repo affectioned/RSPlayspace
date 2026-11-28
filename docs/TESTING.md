@@ -23,7 +23,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 | **OVRAS import, live** | `migrate::imports_the_real_ovras_ini` (ignored) | Imports this PC's real OVRAS settings into defaults and prints the result. Reads only. |
 | **Bindings** | `crates/rsp-app/src/vr.rs` | Action manifest and every default binding parse; held actions never use "double" (SteamVR only pulses it). |
 | **OpenVR bindings** | `crates/rsp-openvr` | Every bound vtable slot is pinned by a compile-time assert against Valve's headers (v1.12.5 for IVROverlay_024). |
-| **Images** | `rsplayspace --screenshot DIR` | Headless renders of every dashboard tab. Look at them to check layout. |
+| **Images** | `rsplayspace --screenshot DIR`, `python tools/make-overview.py` | Headless 1920×1080 renders of every dashboard tab (the store pictures in `docs/store`) and the overview. Look at them to check layout. |
 
 ## Rules for new work
 

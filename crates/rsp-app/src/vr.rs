@@ -19,8 +19,9 @@ pub const DASH_KEY: &str = "rsplayspace.dashboard";
 /// OpenVR Advanced Settings' SteamVR app key (Steam and GitHub builds).
 const OVRAS_KEY: &str = "steam.overlay.1009850";
 
-/// Dashboard texture: 1500 × 900 px at 1.5 px/pt = 1000 × 600 pt.
-const DASH_PX: [u32; 2] = [1500, 900];
+/// Dashboard texture: 1600 × 900 px at 1.5 px/pt = 1067 × 600 pt (16:9,
+/// so store shots at 1920 × 1080 show the same layout).
+pub const DASH_PX: [u32; 2] = [1600, 900];
 const DASH_PPP: f32 = 1.5;
 
 const MANIFEST: &[(&str, &str)] = &[

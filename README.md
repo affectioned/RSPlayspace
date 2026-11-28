@@ -5,6 +5,16 @@ app from the RSOverlay family, written in Rust.
 
 > Private work in progress. Steam release planned.
 
+![Move: grab the world, nudge the offset, choose what a recenter does](docs/store/dashboard-move.png)
+
+| | |
+|---|---|
+| ![Turn: snap and smooth turn, cable counter](docs/store/dashboard-turn.png) | ![Auto-turn: walk up to a wall and the world turns](docs/store/dashboard-autoturn.png) |
+| ![Fix floor with undo](docs/store/dashboard-floor.png) | ![Profiles: saved offsets, coming from OpenVR Advanced Settings](docs/store/dashboard-profiles.png) |
+
+<sub>Everything at a glance: [overview.png](docs/store/overview.png). Real UI
+renders with demo values; see [docs/store](docs/store/README.md).</sub>
+
 ## Features
 
 - **Grab the world:** hold the grab button (B on Index, Y / B on Touch,
@@ -85,7 +95,7 @@ Windows x64, Rust stable (edition 2021).
 ```sh
 cargo build --release          # target/release/rsplayspace.exe
 cargo test --workspace         # no headset or GPU needed; see docs/TESTING.md
-target/debug/rsplayspace.exe --screenshot shots   # every tab as a PNG
+target/debug/rsplayspace.exe --screenshot docs/store   # every tab, 1920×1080
 ```
 
 Run it once with SteamVR running: it registers itself as a SteamVR overlay

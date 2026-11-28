@@ -1,62 +1,251 @@
-//! The settings page (SteamVR dashboard tab). Same look as RSOverlay.
+//! The dashboard tab. Built from RSOverlay's design: the same tokens,
+//! Inter, the labelled sidebar with icons, page titles over a short
+//! accent rule, flat graphite cards with an icon and title, accent pill
+//! selectors, muted row labels, and the "app · page · version" footer.
 
 use egui::{Color32, RichText};
 use rsp_core::engine::{Side, Status};
 use rsp_core::settings::{OnRecenter, Pivot, Settings, TurnStyle};
 use rsp_core::space::{wrap, Offset};
 
+// ── Tokens (RSOverlay's theme.rs) ─────────────────────────────────────
+
+/// AMOLED-true black.
 pub const BG_ROOT: Color32 = Color32::from_rgb(0x00, 0x00, 0x00);
+/// Cards, sidebar, panels.
 pub const BG_CARD: Color32 = Color32::from_rgb(0x12, 0x12, 0x14);
+/// Controls on a card.
 pub const BG_RAISED: Color32 = Color32::from_rgb(0x1C, 0x1C, 0x1F);
 pub const BG_HOVER: Color32 = Color32::from_rgb(0x27, 0x27, 0x2B);
 pub const BG_ACTIVE: Color32 = Color32::from_rgb(0x32, 0x32, 0x37);
+/// Hairline border on every surface.
 pub const STROKE_CARD: Color32 = Color32::from_rgb(0x25, 0x25, 0x29);
 pub const FG_PRIMARY: Color32 = Color32::from_rgb(0xF2, 0xF2, 0xF4);
 pub const FG_MUTED: Color32 = Color32::from_rgb(0x9C, 0x9C, 0xA6);
+pub const FG_FAINT: Color32 = Color32::from_rgb(0x5A, 0x5A, 0x62);
+/// Rose: marks where you are, never decoration.
 pub const ACCENT: Color32 = Color32::from_rgb(0xE8, 0x8F, 0xA2);
 
+const RADIUS_CARD: f32 = 14.0;
+const RADIUS_CONTROL: f32 = 10.0;
+const PAD_CARD_H: f32 = 20.0;
+const PAD_CARD_V: f32 = 18.0;
+const GUTTER: f32 = 14.0;
+const SIZE_CARD_TITLE: f32 = 16.0;
+const SIZE_BODY: f32 = 15.0;
+const SIZE_CAPTION: f32 = 12.0;
+const RAIL_WIDTH: f32 = 200.0;
+const NAV_ITEM_H: f32 = 40.0;
+
+fn medium(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name("medium".into()))
+}
+
+fn body_muted(text: &str) -> RichText {
+    RichText::new(text).size(SIZE_BODY).color(FG_MUTED)
+}
+
+fn caption(text: &str) -> RichText {
+    RichText::new(text).size(SIZE_CAPTION + 1.0).color(FG_MUTED)
+}
+
+/// Inter, like RSOverlay: regular for text, medium for titles.
+fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    for (name, bytes) in [
+        ("inter", &include_bytes!("../fonts/Inter-Regular.ttf")[..]),
+        (
+            "inter-medium",
+            &include_bytes!("../fonts/Inter-Medium.ttf")[..],
+        ),
+    ] {
+        fonts
+            .font_data
+            .insert(name.into(), egui::FontData::from_static(bytes));
+    }
+    // egui's own fonts stay on as fallbacks (symbols).
+    let fallback = fonts.families[&egui::FontFamily::Proportional].clone();
+    if let Some(p) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+        p.insert(0, "inter".into());
+    }
+    let mut chain = vec!["inter-medium".to_string()];
+    chain.extend(fallback);
+    fonts
+        .families
+        .insert(egui::FontFamily::Name("medium".into()), chain);
+    ctx.set_fonts(fonts);
+}
+
+/// RSOverlay's base style.
 pub fn install_style(ctx: &egui::Context) {
-    let mut s = (*ctx.style()).clone();
-    s.visuals = egui::Visuals::dark();
-    s.visuals.override_text_color = Some(FG_PRIMARY);
-    s.visuals.panel_fill = BG_ROOT;
-    s.visuals.window_fill = BG_RAISED;
-    s.visuals.extreme_bg_color = BG_RAISED;
-    s.visuals.popup_shadow = egui::epaint::Shadow::NONE;
-    s.visuals.window_shadow = egui::epaint::Shadow::NONE;
-    s.visuals.selection.bg_fill = ACCENT.linear_multiply(0.55);
-    s.visuals.selection.stroke = egui::Stroke::new(1.0_f32, ACCENT);
-    s.visuals.widgets.noninteractive.bg_fill = BG_CARD;
-    s.visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, STROKE_CARD);
+    install_fonts(ctx);
+    egui_extras::install_image_loaders(ctx);
+    let mut style = (*ctx.style()).clone();
+    style.visuals = egui::Visuals::dark();
+    style.visuals.override_text_color = Some(FG_PRIMARY);
+    style.visuals.panel_fill = BG_ROOT;
+    style.visuals.window_fill = BG_RAISED;
+    style.visuals.window_stroke = egui::Stroke::new(1.0_f32, STROKE_CARD);
+    style.visuals.window_rounding = egui::Rounding::same(RADIUS_CONTROL);
+    // Shadows band in the SteamVR compositor; hairlines carry depth.
+    style.visuals.popup_shadow = egui::epaint::Shadow::NONE;
+    style.visuals.window_shadow = egui::epaint::Shadow::NONE;
+    style.visuals.extreme_bg_color = BG_RAISED;
+    style.visuals.selection.bg_fill = ACCENT;
+    style.visuals.selection.stroke = egui::Stroke::new(1.0_f32, ACCENT);
+    style.visuals.widgets.noninteractive.bg_fill = BG_CARD;
+    style.visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, STROKE_CARD);
+    style.spacing.item_spacing = egui::vec2(GUTTER, 8.0);
+    style.spacing.scroll.bar_width = 10.0;
+    style.spacing.scroll.bar_inner_margin = 4.0;
+    style.spacing.scroll.bar_outer_margin = 2.0;
+    style.spacing.scroll.handle_min_length = 32.0;
     for (w, fill) in [
-        (&mut s.visuals.widgets.inactive, BG_RAISED),
-        (&mut s.visuals.widgets.hovered, BG_HOVER),
-        (&mut s.visuals.widgets.active, BG_ACTIVE),
+        (&mut style.visuals.widgets.inactive, BG_RAISED),
+        (&mut style.visuals.widgets.hovered, BG_HOVER),
+        (&mut style.visuals.widgets.active, BG_ACTIVE),
     ] {
         w.bg_fill = fill;
         w.weak_bg_fill = fill;
         w.bg_stroke = egui::Stroke::new(1.0_f32, STROKE_CARD);
-        w.rounding = egui::Rounding::same(8.0);
+        w.rounding = egui::Rounding::same(RADIUS_CONTROL);
         w.expansion = 0.0;
     }
-    s.visuals.widgets.inactive.fg_stroke.color = FG_PRIMARY;
-    // Lasers jitter: real hit targets, tooltips without holding still.
-    s.spacing.interact_size = egui::vec2(44.0, 30.0);
-    s.spacing.button_padding = egui::vec2(12.0, 6.0);
-    s.spacing.item_spacing = egui::vec2(10.0, 8.0);
-    s.spacing.slider_width = 220.0;
-    s.interaction.show_tooltips_only_when_still = false;
-    for (t, size) in [
-        (egui::TextStyle::Body, 16.0),
-        (egui::TextStyle::Button, 16.0),
-        (egui::TextStyle::Small, 13.0),
-        (egui::TextStyle::Heading, 22.0),
-        (egui::TextStyle::Monospace, 15.0),
-    ] {
-        s.text_styles.insert(t, egui::FontId::proportional(size));
-    }
-    ctx.set_style(s);
+    style.visuals.widgets.inactive.fg_stroke.color = FG_PRIMARY;
+    // A laser never holds perfectly still.
+    style.interaction.show_tooltips_only_when_still = false;
+    style.interaction.tooltip_delay = 0.25;
+    // VR hit targets: lasers jitter, so every control gets real height.
+    style.spacing.interact_size.y = 30.0;
+    style.spacing.button_padding = egui::vec2(12.0, 6.0);
+    ctx.set_style(style);
 }
+
+// ── Icons (RSOverlay's: white 48-unit SVGs, tinted at runtime) ────────
+
+mod icons {
+    use egui::ImageSource;
+    macro_rules! svg_icon {
+        ($name:ident, $file:expr) => {
+            pub const $name: ImageSource<'static> = ImageSource::Bytes {
+                uri: ::std::borrow::Cow::Borrowed(concat!("bytes://rsplayspace/", $file)),
+                bytes: ::egui::load::Bytes::Static(include_bytes!(concat!("../icons/", $file))),
+            };
+        };
+    }
+    svg_icon!(BRAND, "brand.svg");
+    svg_icon!(MOVE, "move.svg");
+    svg_icon!(TURN, "turn.svg");
+    svg_icon!(FLOOR, "floor.svg");
+    svg_icon!(AUTOTURN, "autoturn.svg");
+    svg_icon!(PROFILES, "profiles.svg");
+    svg_icon!(GRAB, "grab.svg");
+    svg_icon!(HEADSET, "headset.svg");
+    svg_icon!(CONTROLLER, "controller.svg");
+    svg_icon!(CABLE, "cable.svg");
+    svg_icon!(IMPORT, "import.svg");
+}
+
+/// Raster at the VR pixel density so icons stay crisp (egui rasterises
+/// SVGs at point size otherwise).
+fn icon(source: egui::ImageSource<'static>, size: f32, tint: Color32) -> egui::Image<'static> {
+    let scale = (size * 2.25 * 1.5 / 48.0).max(1.0);
+    egui::Image::new(source)
+        .fit_to_original_size(scale)
+        .max_size(egui::vec2(size, size))
+        .tint(tint)
+}
+
+// ── Pieces ────────────────────────────────────────────────────────────
+
+/// A card: flat graphite surface, hairline edge, icon + title.
+fn card(
+    ui: &mut egui::Ui,
+    src: egui::ImageSource<'static>,
+    title: &str,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    egui::Frame::none()
+        .fill(BG_CARD)
+        .stroke(egui::Stroke::new(1.0_f32, STROKE_CARD))
+        .rounding(RADIUS_CARD)
+        .inner_margin(egui::Margin::symmetric(PAD_CARD_H, PAD_CARD_V))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.add(icon(src, 18.0, FG_MUTED));
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(title)
+                        .font(medium(SIZE_CARD_TITLE))
+                        .color(FG_PRIMARY),
+                );
+            });
+            ui.add_space(6.0);
+            // Left-aligned, not justified (columns justify by default).
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), body);
+        });
+    ui.add_space(GUTTER);
+}
+
+/// Page title: display type over a short accent rule.
+fn page_title(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(4.0);
+    let r = ui
+        .label(RichText::new(title).font(medium(26.0)).color(FG_PRIMARY))
+        .rect;
+    let rule = egui::Rect::from_min_size(
+        r.left_bottom() + egui::vec2(1.0, 6.0),
+        egui::vec2(28.0, 3.0),
+    );
+    ui.painter().rect_filled(rule, 1.5, ACCENT);
+    ui.add_space(GUTTER + 6.0);
+}
+
+/// One of several choices: the selected one filled with the accent.
+fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) {
+    for (v, label) in options {
+        let sel = *value == *v;
+        let text =
+            RichText::new(*label)
+                .size(SIZE_BODY)
+                .color(if sel { BG_ROOT } else { FG_MUTED });
+        if ui.selectable_label(sel, text).clicked() {
+            *value = *v;
+        }
+    }
+}
+
+/// `label · slider · value`, the slider sized to what's left.
+fn slider_row(ui: &mut egui::Ui, label: &str, slider: egui::Slider) -> egui::Response {
+    ui.horizontal(|ui| {
+        ui.label(body_muted(label));
+        let room = ui.available_width() - 80.0 - ui.spacing().item_spacing.x;
+        ui.spacing_mut().slider_width = room.clamp(40.0, 220.0);
+        ui.add(slider)
+    })
+    .inner
+}
+
+fn note(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(SIZE_CAPTION + 1.0).color(FG_MUTED));
+}
+
+/// Note where a control is (keyed by name), so scripted-input tests can
+/// click it the way a laser would.
+fn track(ui: &egui::Ui, name: impl Into<String>, r: egui::Response) -> egui::Response {
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(egui::Id::new(("hit", name.into())), r.rect));
+    r
+}
+
+/// Where control `name` was drawn last frame.
+#[cfg(test)]
+pub fn hit_rect(ctx: &egui::Context, name: &str) -> Option<egui::Rect> {
+    ctx.data(|d| d.get_temp(egui::Id::new(("hit", name.to_string()))))
+}
+
+// ── The page ──────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -76,13 +265,22 @@ impl Tab {
         Tab::AutoTurn,
         Tab::Profiles,
     ];
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Tab::Move => "Move",
             Tab::Turn => "Turn",
             Tab::Floor => "Floor",
             Tab::AutoTurn => "Auto-turn",
             Tab::Profiles => "Profiles",
+        }
+    }
+    fn icon(self) -> egui::ImageSource<'static> {
+        match self {
+            Tab::Move => icons::MOVE,
+            Tab::Turn => icons::TURN,
+            Tab::Floor => icons::FLOOR,
+            Tab::AutoTurn => icons::AUTOTURN,
+            Tab::Profiles => icons::PROFILES,
         }
     }
 }
@@ -123,39 +321,6 @@ pub struct View<'a> {
     pub ovras_autolaunch: Option<bool>,
 }
 
-fn card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::none()
-        .fill(BG_CARD)
-        .stroke(egui::Stroke::new(1.0_f32, STROKE_CARD))
-        .rounding(egui::Rounding::same(12.0))
-        .inner_margin(egui::Margin::same(16.0))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).size(18.0).strong());
-            ui.add_space(4.0);
-            body(ui);
-        });
-    ui.add_space(10.0);
-}
-
-/// Note where a control is (keyed by name), so scripted-input tests can
-/// click it the way a laser would.
-fn track(ui: &egui::Ui, name: impl Into<String>, r: egui::Response) -> egui::Response {
-    ui.ctx()
-        .data_mut(|d| d.insert_temp(egui::Id::new(("hit", name.into())), r.rect));
-    r
-}
-
-/// Where control `name` was drawn last frame.
-#[cfg(test)]
-pub fn hit_rect(ctx: &egui::Context, name: &str) -> Option<egui::Rect> {
-    ctx.data(|d| d.get_temp(egui::Id::new(("hit", name.to_string()))))
-}
-
-fn hint(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).color(FG_MUTED).size(14.0));
-}
-
 impl Page {
     pub fn on(tab: Tab) -> Page {
         Page {
@@ -166,169 +331,262 @@ impl Page {
 
     pub fn show(&mut self, ctx: &egui::Context, s: &mut Settings, v: &View) -> Vec<Action> {
         let mut out = Vec::new();
-        egui::TopBottomPanel::top("head")
-            .frame(
-                egui::Frame::none()
-                    .fill(BG_ROOT)
-                    .inner_margin(egui::Margin::symmetric(20.0, 14.0)),
-            )
+        let root = egui::Frame::none().fill(BG_ROOT);
+        egui::TopBottomPanel::bottom("panel-bar")
+            .frame(root.inner_margin(egui::Margin {
+                left: 20.0,
+                right: 20.0,
+                top: 6.0,
+                bottom: 12.0,
+            }))
+            .show_separator_line(false)
             .show(ctx, |ui| {
+                let top = ui.max_rect().top() - 4.0;
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(ui.max_rect().left(), top),
+                        egui::pos2(ui.max_rect().right(), top),
+                    ],
+                    egui::Stroke::new(1.0_f32, STROKE_CARD),
+                );
                 ui.horizontal(|ui| {
+                    ui.set_height(32.0);
                     ui.label(
-                        RichText::new("RSPlayspace")
-                            .size(24.0)
-                            .strong()
-                            .color(ACCENT),
-                    );
-                    ui.add_space(12.0);
-                    ui.label(RichText::new(status_line(v)).color(FG_MUTED));
-                });
-            });
-        egui::SidePanel::left("tabs")
-            .resizable(false)
-            .exact_width(170.0)
-            .frame(
-                egui::Frame::none()
-                    .fill(BG_ROOT)
-                    .inner_margin(egui::Margin::symmetric(12.0, 4.0)),
-            )
-            .show(ctx, |ui| {
-                for t in Tab::ALL {
-                    let on = self.tab == t;
-                    let b = egui::Button::new(RichText::new(t.label()).size(17.0).color(if on {
-                        BG_ROOT
-                    } else {
-                        FG_PRIMARY
-                    }))
-                    .fill(if on { ACCENT } else { BG_CARD })
-                    .min_size(egui::vec2(146.0, 42.0));
-                    let r = ui.add(b);
-                    if track(ui, t.label(), r).clicked() {
-                        self.tab = t;
-                    }
-                }
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    ui.label(
-                        RichText::new(format!("v{}", v.version))
+                        RichText::new(format!("RSPlayspace · {}", self.tab.label()))
                             .color(FG_MUTED)
-                            .size(13.0),
+                            .size(SIZE_BODY),
                     );
+                    // Version in view, so screenshots in bug reports carry it.
+                    ui.label(RichText::new(v.version).color(FG_FAINT).size(SIZE_CAPTION));
                 });
             });
+        egui::SidePanel::left("nav")
+            .exact_width(RAIL_WIDTH)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(root.inner_margin(egui::Margin {
+                left: 14.0,
+                right: 0.0,
+                top: 14.0,
+                bottom: 16.0,
+            }))
+            .show(ctx, |ui| self.nav_rail(ui));
+        egui::TopBottomPanel::top("header")
+            .frame(root.inner_margin(egui::Margin {
+                left: 20.0,
+                right: 20.0,
+                top: 14.0,
+                bottom: 4.0,
+            }))
+            .show_separator_line(false)
+            .show(ctx, |ui| header(ui, v));
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::none()
-                    .fill(BG_ROOT)
-                    .inner_margin(egui::Margin {
-                        left: 8.0,
-                        right: 20.0,
-                        top: 4.0,
-                        bottom: 12.0,
-                    }),
-            )
+            .frame(root.inner_margin(egui::Margin {
+                left: 20.0,
+                right: 20.0,
+                top: 4.0,
+                bottom: 12.0,
+            }))
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| match self.tab {
-                    Tab::Move => move_tab(ui, s, v, &mut out),
-                    Tab::Turn => turn_tab(ui, s, v, &mut out),
-                    Tab::Floor => floor_tab(ui, s, v, &mut out),
-                    Tab::AutoTurn => autoturn_tab(ui, s, v, &mut out),
-                    Tab::Profiles => self.profiles_tab(ui, s, v, &mut out),
-                });
+                // Keep the page inside its panel (it scrolls under the
+                // header and footer, never over them).
+                ui.set_clip_rect(ui.max_rect());
+                egui::ScrollArea::vertical()
+                    .id_source(("page", self.tab.label()))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        page_title(ui, self.tab.label());
+                        match self.tab {
+                            Tab::Move => move_page(ui, s, v, &mut out),
+                            Tab::Turn => turn_page(ui, s, v, &mut out),
+                            Tab::Floor => floor_page(ui, s, v, &mut out),
+                            Tab::AutoTurn => autoturn_page(ui, s, v),
+                            Tab::Profiles => self.profiles_page(ui, s, v, &mut out),
+                        }
+                    });
             });
         out
     }
 
-    fn profiles_tab(
+    /// Wordmark, then the labelled destinations with a rose-tinted
+    /// highlight under the current one.
+    fn nav_rail(&mut self, ui: &mut egui::Ui) {
+        let edge = ui.max_rect().right() + 6.0;
+        ui.painter().line_segment(
+            [
+                egui::pos2(edge, ui.max_rect().top() - 4.0),
+                egui::pos2(edge, ui.max_rect().bottom()),
+            ],
+            egui::Stroke::new(1.0_f32, STROKE_CARD),
+        );
+        ui.horizontal(|ui| {
+            ui.set_height(36.0);
+            ui.add_space(8.0);
+            ui.add(icon(icons::BRAND, 22.0, ACCENT));
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new("RSPlayspace")
+                    .font(medium(19.0))
+                    .color(FG_PRIMARY),
+            );
+        });
+        ui.add_space(6.0);
+        for t in Tab::ALL {
+            let sel = self.tab == t;
+            let (rect, resp) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), NAV_ITEM_H),
+                egui::Sense::click(),
+            );
+            if sel {
+                ui.painter()
+                    .rect_filled(rect, RADIUS_CONTROL, ACCENT.gamma_multiply(0.14));
+            } else if resp.hovered() {
+                ui.painter().rect_filled(rect, RADIUS_CONTROL, BG_CARD);
+            }
+            let tint = if sel || resp.hovered() {
+                FG_PRIMARY
+            } else {
+                FG_MUTED
+            };
+            let icon_rect = egui::Rect::from_center_size(
+                egui::pos2(rect.left() + 22.0, rect.center().y),
+                egui::vec2(18.0, 18.0),
+            );
+            icon(t.icon(), 18.0, if sel { ACCENT } else { tint }).paint_at(ui, icon_rect);
+            let font = if sel {
+                medium(SIZE_BODY)
+            } else {
+                egui::FontId::proportional(SIZE_BODY)
+            };
+            ui.painter().text(
+                egui::pos2(rect.left() + 42.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                t.label(),
+                font,
+                tint,
+            );
+            if track(
+                ui,
+                t.label(),
+                resp.on_hover_cursor(egui::CursorIcon::PointingHand),
+            )
+            .clicked()
+            {
+                self.tab = t;
+            }
+        }
+    }
+
+    fn profiles_page(
         &mut self,
         ui: &mut egui::Ui,
         s: &mut Settings,
         v: &View,
         out: &mut Vec<Action>,
     ) {
-        card(ui, "Save this offset", |ui| {
-            ui.horizontal(|ui| {
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut self.profile_name)
-                        .hint_text("Name")
-                        .desired_width(260.0),
-                );
-                track(ui, "Name", r);
-                let ok = !self.profile_name.trim().is_empty();
-                let r = ui.add_enabled(ok, egui::Button::new("Save"));
-                if track(ui, "Save", r).clicked() {
-                    out.push(Action::SaveProfile(self.profile_name.trim().to_string()));
-                    self.profile_name.clear();
+        ui.columns(2, |c| {
+            card(&mut c[0], icons::PROFILES, "Save this offset", |ui| {
+                ui.horizontal(|ui| {
+                    let r = ui.add(egui::TextEdit::singleline(&mut self.profile_name).hint_text("Name").desired_width(200.0));
+                    track(ui, "Name", r);
+                    let ok = !self.profile_name.trim().is_empty();
+                    let r = ui.add_enabled(ok, egui::Button::new("Save"));
+                    if track(ui, "Save", r).clicked() {
+                        out.push(Action::SaveProfile(self.profile_name.trim().to_string()));
+                        self.profile_name.clear();
+                    }
+                });
+                note(ui, &format!("Now: {}", describe(&v.offset)));
+                ui.add_space(4.0);
+                ui.checkbox(&mut s.offsets.restore, "Put the last offset back when RSPlayspace starts");
+            });
+            card(&mut c[1], icons::PROFILES, "Saved", |ui| {
+                if s.offsets.profiles.is_empty() {
+                    ui.label(body_muted("Nothing saved yet."));
+                }
+                for (i, p) in s.offsets.profiles.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&p.name).font(medium(SIZE_BODY)).color(FG_PRIMARY));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let r = ui.button("Delete");
+                            if track(ui, format!("Delete {i}"), r).clicked() {
+                                out.push(Action::DeleteProfile(i));
+                            }
+                            let r = ui.button("Load");
+                            if track(ui, format!("Load {i}"), r).clicked() {
+                                out.push(Action::LoadProfile(i));
+                            }
+                        });
+                    });
+                    ui.label(caption(&describe(&p.offset)));
+                    ui.add_space(4.0);
                 }
             });
-            hint(ui, &format!("Now: {}", describe(&v.offset)));
-        });
-        card(ui, "Saved", |ui| {
-            if s.offsets.profiles.is_empty() {
-                hint(ui, "Nothing saved yet.");
-            }
-            for (i, p) in s.offsets.profiles.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&p.name).strong());
-                    ui.label(RichText::new(describe(&p.offset)).color(FG_MUTED));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let r = ui.button("Delete");
-                        if track(ui, format!("Delete {i}"), r).clicked() {
-                            out.push(Action::DeleteProfile(i));
+            if v.ovras_settings || v.ovras_autolaunch.is_some() {
+                card(&mut c[0], icons::IMPORT, "From OpenVR Advanced Settings", |ui| {
+                    if v.ovras_autolaunch == Some(true) {
+                        ui.label(RichText::new("It still starts with SteamVR. Both moving the playspace will fight.").size(SIZE_BODY).color(ACCENT));
+                        let r = ui.button("Don't start it with SteamVR");
+                        if track(ui, "Stop OVRAS", r).clicked() {
+                            out.push(Action::StopOvrasAutolaunch);
                         }
-                        let r = ui.button("Load");
-                        if track(ui, format!("Load {i}"), r).clicked() {
-                            out.push(Action::LoadProfile(i));
+                    }
+                    if v.ovras_settings {
+                        note(ui, "Its grab, turn and auto-turn settings and saved offsets came over the first time RSPlayspace started.");
+                        let r = ui.button("Import them again").on_hover_text("Saved offsets with the same name are kept");
+                        if track(ui, "Import OVRAS", r).clicked() {
+                            out.push(Action::ImportOvras);
                         }
-                    });
+                    }
                 });
             }
         });
-        card(ui, "At start", |ui| {
-            ui.checkbox(
-                &mut s.offsets.restore,
-                "Put the last offset back when RSPlayspace starts",
-            );
-        });
-        if v.ovras_settings || v.ovras_autolaunch.is_some() {
-            card(ui, "Coming from OpenVR Advanced Settings", |ui| {
-                if v.ovras_autolaunch == Some(true) {
-                    ui.label(RichText::new("OpenVR Advanced Settings starts with SteamVR too. Both moving the playspace will fight.").color(ACCENT));
-                    let r = ui.button("Don't start it with SteamVR");
-                    if track(ui, "Stop OVRAS", r).clicked() {
-                        out.push(Action::StopOvrasAutolaunch);
-                    }
-                }
-                if v.ovras_settings {
-                    hint(ui, "Its grab, turn and auto-turn settings and saved offsets were brought over the first time RSPlayspace started.");
-                    let r = ui
-                        .button("Import them again")
-                        .on_hover_text("Saved offsets with the same name are kept");
-                    if track(ui, "Import OVRAS", r).clicked() {
-                        out.push(Action::ImportOvras);
-                    }
-                }
-            });
-        }
     }
 }
 
-fn status_line(v: &View) -> String {
+/// Header: where the playspace is right now.
+fn header(ui: &mut egui::Ui, v: &View) {
+    ui.horizontal(|ui| {
+        ui.set_height(36.0);
+        let (dot, text) = status_line(v);
+        let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+        ui.painter().circle_filled(r.center(), 4.0, dot);
+        ui.label(
+            RichText::new(text)
+                .font(medium(SIZE_BODY + 1.0))
+                .color(FG_PRIMARY),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let t = v.status.turns;
+            if t.abs() >= 0.05 {
+                ui.label(body_muted(&format!(
+                    "{:.1} turns {}",
+                    t.abs(),
+                    if t >= 0.0 { "left" } else { "right" }
+                )));
+                ui.add(icon(icons::CABLE, 16.0, FG_MUTED));
+            }
+        });
+    });
+}
+
+fn status_line(v: &View) -> (Color32, String) {
     let st = v.status;
     if st.room_setup {
-        return "Room setup is running: paused".into();
+        return (FG_MUTED, "Room setup is running: paused".into());
     }
     if !st.ready {
-        return "Waiting for SteamVR's room setup…".into();
+        return (FG_MUTED, "Waiting for SteamVR's room setup…".into());
     }
     match st.grabbing {
-        Some(Side::Left) => "Moving (left hand)".into(),
-        Some(Side::Right) => "Moving (right hand)".into(),
-        None if v.offset.is_zero() => "At the room setup's centre".into(),
-        None => format!("Offset: {}", describe(&v.offset)),
+        Some(Side::Left) => (ACCENT, "Moving with your left hand".into()),
+        Some(Side::Right) => (ACCENT, "Moving with your right hand".into()),
+        None if v.offset.is_zero() => (FG_MUTED, "At your room setup's centre".into()),
+        None => (ACCENT, describe(&v.offset)),
     }
 }
 
-/// "0.30 m right, 1.20 m forward, 15° left".
+/// "0.30 m right, 1.20 m forward, turned 15° right".
 pub fn describe(o: &Offset) -> String {
     if o.is_zero() {
         return "none".into();
@@ -344,248 +602,171 @@ pub fn describe(o: &Offset) -> String {
     parts.extend(axis(-z, "back", "forward"));
     let deg = wrap(o.yaw).to_degrees();
     if deg.abs() >= 0.5 {
+        // The world turned left (+) = you face right in the game.
         parts.push(format!(
-            "{:.0}° {}",
+            "turned {:.0}° {}",
             deg.abs(),
-            if deg > 0.0 { "turned" } else { "turned back" }
+            if deg > 0.0 { "right" } else { "left" }
         ));
     }
     parts.join(", ")
 }
 
-fn move_tab(ui: &mut egui::Ui, s: &mut Settings, v: &View, out: &mut Vec<Action>) {
-    card(ui, "Grab the world", |ui| {
-        hint(ui, "Hold the grab button (B on Index, Y / B on Touch, menu on Vive) and pull the world around you.");
-        ui.horizontal(|ui| {
-            let r = ui.checkbox(&mut s.grab.left, "Left hand");
-            track(ui, "Left hand", r);
-            ui.checkbox(&mut s.grab.right, "Right hand");
-        });
-        ui.checkbox(
-            &mut s.grab.turn_with_hand,
-            "Turn the world with your wrist while grabbing",
-        );
-        ui.horizontal(|ui| {
-            ui.label("Speed");
-            ui.add(
-                egui::Slider::new(&mut s.grab.speed, 0.25..=4.0)
-                    .logarithmic(true)
-                    .suffix("×"),
-            );
-        });
-        ui.horizontal(|ui| {
-            ui.label("Lock");
-            ui.checkbox(&mut s.grab.lock_x, "Sideways");
-            ui.checkbox(&mut s.grab.lock_y, "Height");
-            ui.checkbox(&mut s.grab.lock_z, "Forward");
-        });
-        ui.checkbox(&mut s.grab.show_bounds, "Show the chaperone while moving");
-    });
-    card(ui, "Offset", |ui| {
-        ui.label(describe(&v.offset));
-        let mut o = v.offset;
-        let mut changed = false;
-        // Shown as where *you* went: right, up and forward are positive.
-        for (i, name, sign) in [
-            (0usize, "Sideways", -1.0f32),
-            (1, "Height", -1.0),
-            (2, "Forward", 1.0),
-        ] {
+fn move_page(ui: &mut egui::Ui, s: &mut Settings, v: &View, out: &mut Vec<Action>) {
+    ui.columns(2, |c| {
+        card(&mut c[0], icons::GRAB, "Grab the world", |ui| {
+            ui.label(body_muted("Hold the grab button and pull the world around you."));
             ui.horizontal(|ui| {
-                ui.add_sized([90.0, 30.0], egui::Label::new(name));
-                let mut val = sign * o.pos[i];
-                if ui.button("−10 cm").clicked() {
-                    val -= 0.1;
-                    changed = true;
-                }
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut val)
-                            .speed(0.01)
-                            .fixed_decimals(2)
-                            .suffix(" m"),
-                    )
-                    .changed()
-                {
-                    changed = true;
-                }
-                if ui.button("+10 cm").clicked() {
-                    val += 0.1;
-                    changed = true;
-                }
-                o.pos[i] = sign * val;
+                let r = ui.checkbox(&mut s.grab.left, "Left hand");
+                track(ui, "Left hand", r);
+                ui.checkbox(&mut s.grab.right, "Right hand");
             });
-        }
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(!v.offset.is_zero(), egui::Button::new("Reset offset"))
-                .clicked()
-            {
-                out.push(Action::ResetOffset);
-            }
-            if ui
-                .button("Recenter")
-                .on_hover_text("SteamVR's own recenter")
-                .clicked()
-            {
-                out.push(Action::Recenter);
-            }
-        });
-        if changed {
-            out.push(Action::SetOffset(o));
-        }
-    });
-    card(ui, "When SteamVR recenters", |ui| {
-        ui.horizontal(|ui| {
-            ui.radio_value(&mut s.recenter.offsets, OnRecenter::Auto, "Automatic");
-            ui.radio_value(
-                &mut s.recenter.offsets,
-                OnRecenter::Reset,
-                "Reset the offset",
-            );
-            ui.radio_value(&mut s.recenter.offsets, OnRecenter::Keep, "Keep the offset");
-        });
-        let auto = if v.self_recentering {
-            "keeps"
-        } else {
-            "resets"
-        };
-        hint(ui, &format!("Automatic {auto} it on this headset ({}). Headsets that recenter by themselves, like the Steam Frame, keep it.", if v.headset.is_empty() { "unknown" } else { v.headset }));
-    });
-}
-
-fn turn_tab(ui: &mut egui::Ui, s: &mut Settings, v: &View, out: &mut Vec<Action>) {
-    card(ui, "Turning", |ui| {
-        ui.horizontal(|ui| {
-            ui.label("Snap turn");
-            ui.add(
-                egui::Slider::new(&mut s.turn.snap_deg, 5.0..=180.0)
-                    .step_by(5.0)
-                    .suffix("°"),
-            );
-        });
-        ui.horizontal(|ui| {
-            ui.label("Smooth turn");
-            ui.add(
-                egui::Slider::new(&mut s.turn.smooth_dps, 10.0..=360.0)
-                    .step_by(5.0)
-                    .suffix("°/s"),
-            );
-        });
-        ui.horizontal(|ui| {
-            ui.label("Turn around");
-            ui.radio_value(&mut s.turn.pivot, Pivot::Head, "You");
-            ui.radio_value(&mut s.turn.pivot, Pivot::Center, "The playspace centre");
-        });
-        hint(ui, "Snap and smooth turn have no default buttons: bind them in SteamVR › Controller bindings › RSPlayspace.");
-    });
-    card(ui, "Turn by hand", |ui| {
-        let mut o = v.offset;
-        let mut deg = wrap(o.yaw).to_degrees();
-        let mut changed = false;
-        ui.horizontal(|ui| {
-            if ui.button("−45°").clicked() {
-                deg -= 45.0;
-                changed = true;
-            }
-            changed |= ui
-                .add(
-                    egui::Slider::new(&mut deg, -180.0..=180.0)
-                        .step_by(1.0)
-                        .fixed_decimals(0)
-                        .suffix("°"),
-                )
-                .changed();
-            if ui.button("+45°").clicked() {
-                deg += 45.0;
-                changed = true;
-            }
-        });
-        if changed {
-            o.yaw = wrap(deg.to_radians());
-            out.push(Action::SetOffset(o));
-        }
-    });
-    card(ui, "Cable", |ui| {
-        let t = v.status.turns;
-        let dir = if t >= 0.0 { "left" } else { "right" };
-        ui.label(RichText::new(format!("{:.1} turns {dir}", t.abs())).size(20.0));
-        hint(
-            ui,
-            "How far you've physically turned since RSPlayspace started.",
-        );
-        if ui.button("Start counting from here").clicked() {
-            out.push(Action::ResetTurns);
-        }
-    });
-}
-
-fn floor_tab(ui: &mut egui::Ui, s: &mut Settings, v: &View, out: &mut Vec<Action>) {
-    card(ui, "Fix floor", |ui| {
-        hint(ui, "Put one controller on the floor, hold the other up, then press Fix floor. Keep them still for a moment. This changes your room setup's floor for every app.");
-        ui.horizontal(|ui| {
-            let b = egui::Button::new(if v.measuring_floor {
-                "Measuring…"
-            } else {
-                "Fix floor"
+            ui.checkbox(&mut s.grab.turn_with_hand, "Turn with your wrist");
+            slider_row(ui, "Speed", egui::Slider::new(&mut s.grab.speed, 0.25..=4.0).logarithmic(true).fixed_decimals(2).suffix("×"));
+            ui.horizontal(|ui| {
+                ui.label(body_muted("Lock"));
+                ui.checkbox(&mut s.grab.lock_x, "Sideways");
+                ui.checkbox(&mut s.grab.lock_y, "Height");
+                ui.checkbox(&mut s.grab.lock_z, "Forward");
             });
-            if ui
-                .add_enabled(!v.measuring_floor && v.status.ready, b)
-                .clicked()
-            {
-                out.push(Action::FixFloor);
+            ui.checkbox(&mut s.grab.show_bounds, "Show the chaperone while moving");
+            note(ui, "B on Index · Y / B on Touch · menu on Vive · Y / d-pad up on Steam Frame");
+        });
+        // Where you are is in the header; this card changes it.
+        card(&mut c[1], icons::MOVE, "Offset", |ui| {
+            let mut o = v.offset;
+            let mut changed = false;
+            // Shown as where *you* went: right, up and forward are positive.
+            for (i, name, sign) in [(0usize, "Sideways", -1.0f32), (1, "Height", -1.0), (2, "Forward", 1.0)] {
+                ui.horizontal(|ui| {
+                    ui.add_sized([74.0, 30.0], egui::Label::new(body_muted(name)));
+                    let mut val = sign * o.pos[i];
+                    if ui.button("−10 cm").clicked() {
+                        val -= 0.1;
+                        changed = true;
+                    }
+                    changed |= ui.add(egui::DragValue::new(&mut val).speed(0.01).fixed_decimals(2).suffix(" m")).changed();
+                    if ui.button("+10 cm").clicked() {
+                        val += 0.1;
+                        changed = true;
+                    }
+                    o.pos[i] = sign * val;
+                });
             }
-            if let Some(dy) = s.floor.last_fix {
-                if ui
-                    .button(format!("Undo ({:+.1} cm)", -dy * 100.0))
-                    .on_hover_text("Puts back the room setup from before the first fix")
-                    .clicked()
-                {
-                    out.push(Action::UndoFloor);
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!v.offset.is_zero(), egui::Button::new("Reset offset")).clicked() {
+                    out.push(Action::ResetOffset);
                 }
+                if ui.button("Recenter").on_hover_text("SteamVR's own recenter").clicked() {
+                    out.push(Action::Recenter);
+                }
+            });
+            if changed {
+                out.push(Action::SetOffset(o));
             }
         });
-        if !v.status.note.is_empty() {
-            ui.label(RichText::new(&v.status.note).color(ACCENT));
-        }
+        card(&mut c[1], icons::HEADSET, "When SteamVR recenters", |ui| {
+            ui.horizontal(|ui| {
+                choice(ui, &mut s.recenter.offsets, &[(OnRecenter::Auto, "Automatic"), (OnRecenter::Keep, "Keep offset"), (OnRecenter::Reset, "Reset offset")]);
+            });
+            let auto = if v.self_recentering { "keeps" } else { "resets" };
+            let hs = if v.headset.is_empty() { "this headset" } else { v.headset };
+            note(ui, &format!("Automatic {auto} it on {hs}. Headsets that recenter by themselves, like the Steam Frame, keep it."));
+        });
     });
 }
 
-fn autoturn_tab(ui: &mut egui::Ui, s: &mut Settings, _v: &View, _out: &mut [Action]) {
+fn turn_page(ui: &mut egui::Ui, s: &mut Settings, v: &View, out: &mut Vec<Action>) {
+    ui.columns(2, |c| {
+        card(&mut c[0], icons::TURN, "Turning", |ui| {
+            slider_row(ui, "Snap turn", egui::Slider::new(&mut s.turn.snap_deg, 5.0..=180.0).step_by(5.0).suffix("°"));
+            slider_row(ui, "Smooth turn", egui::Slider::new(&mut s.turn.smooth_dps, 10.0..=360.0).step_by(5.0).suffix("°/s"));
+            ui.horizontal(|ui| {
+                ui.label(body_muted("Turn around"));
+                choice(ui, &mut s.turn.pivot, &[(Pivot::Head, "You"), (Pivot::Center, "Playspace centre")]);
+            });
+            note(ui, "Snap and smooth turn have no default buttons: bind them in SteamVR › Controller bindings › RSPlayspace.");
+        });
+        card(&mut c[1], icons::TURN, "Turn by hand", |ui| {
+            let mut o = v.offset;
+            let mut deg = wrap(o.yaw).to_degrees();
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                if ui.button("−45°").clicked() {
+                    deg -= 45.0;
+                    changed = true;
+                }
+                let room = ui.available_width() - 140.0;
+                ui.spacing_mut().slider_width = room.clamp(40.0, 220.0);
+                changed |= ui.add(egui::Slider::new(&mut deg, -180.0..=180.0).step_by(1.0).fixed_decimals(0).suffix("°")).changed();
+                if ui.button("+45°").clicked() {
+                    deg += 45.0;
+                    changed = true;
+                }
+            });
+            if changed {
+                o.yaw = wrap(deg.to_radians());
+                out.push(Action::SetOffset(o));
+            }
+        });
+        card(&mut c[1], icons::CABLE, "Cable", |ui| {
+            let t = v.status.turns;
+            let dir = if t >= 0.0 { "left" } else { "right" };
+            ui.label(RichText::new(format!("{:.1} turns {dir}", t.abs())).font(medium(22.0)).color(ACCENT));
+            ui.label(body_muted("How far you've physically turned since RSPlayspace started."));
+            if ui.button("Start counting from here").clicked() {
+                out.push(Action::ResetTurns);
+            }
+        });
+    });
+}
+
+fn floor_page(ui: &mut egui::Ui, s: &mut Settings, v: &View, out: &mut Vec<Action>) {
+    ui.columns(2, |c| {
+        card(&mut c[0], icons::FLOOR, "Fix floor", |ui| {
+            ui.label(body_muted("Put one controller on the floor and hold the other up, then press Fix floor. Keep them still for a moment."));
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                let b = egui::Button::new(if v.measuring_floor { "Measuring…" } else { "Fix floor" });
+                if ui.add_enabled(!v.measuring_floor && v.status.ready, b).clicked() {
+                    out.push(Action::FixFloor);
+                }
+                if let Some(dy) = s.floor.last_fix {
+                    if ui.button(format!("Undo ({:+.1} cm)", -dy * 100.0)).on_hover_text("Puts back the room setup from before the first fix").clicked() {
+                        out.push(Action::UndoFloor);
+                    }
+                }
+            });
+            if !v.status.note.is_empty() {
+                ui.label(RichText::new(&v.status.note).size(SIZE_BODY).color(ACCENT));
+            }
+        });
+        card(&mut c[1], icons::CONTROLLER, "Good to know", |ui| {
+            ui.label(body_muted("This changes your room setup's floor for every app, not just while RSPlayspace runs."));
+            ui.label(body_muted("Index and Vive controllers' shapes are known, face up or face down. Other controllers are measured from their centre."));
+        });
+    });
+}
+
+fn autoturn_page(ui: &mut egui::Ui, s: &mut Settings, _v: &View) {
     let a = &mut s.autoturn;
-    card(ui, "Auto-turn", |ui| {
-        ui.checkbox(&mut a.enabled, "Turn the world when I walk up to a wall");
-        hint(ui, "Keep walking \"forward\" in the game and you'll walk along the wall in your room. It turns the way that untwists your cable when you're facing the wall.");
-        ui.horizontal(|ui| {
-            ui.label("Turn when a wall is");
-            ui.add(
-                egui::Slider::new(&mut a.distance, 0.1..=1.0)
-                    .step_by(0.05)
-                    .suffix(" m"),
-            );
-        });
-        ui.horizontal(|ui| {
-            ui.label("Style");
-            ui.radio_value(&mut a.style, TurnStyle::Smooth, "Smooth");
-            ui.radio_value(&mut a.style, TurnStyle::Snap, "Snap");
-        });
-        if a.style == TurnStyle::Smooth {
+    ui.columns(2, |c| {
+        card(&mut c[0], icons::AUTOTURN, "Auto-turn", |ui| {
+            ui.checkbox(&mut a.enabled, "Turn the world when I walk up to a wall");
+            slider_row(ui, "Turn at", egui::Slider::new(&mut a.distance, 0.1..=1.0).step_by(0.05).fixed_decimals(2).suffix(" m"));
             ui.horizontal(|ui| {
-                ui.label("Speed");
-                ui.add(
-                    egui::Slider::new(&mut a.speed_dps, 45.0..=900.0)
-                        .step_by(15.0)
-                        .suffix("°/s"),
-                );
+                ui.label(body_muted("Style"));
+                choice(ui, &mut a.style, &[(TurnStyle::Smooth, "Smooth"), (TurnStyle::Snap, "Snap")]);
             });
-        }
-        ui.horizontal(|ui| {
-            ui.label("Untwist after");
-            ui.add(
-                egui::Slider::new(&mut a.untangle_turns, 0.5..=5.0)
-                    .step_by(0.5)
-                    .suffix(" turns"),
-            );
+            if a.style == TurnStyle::Smooth {
+                slider_row(ui, "Speed", egui::Slider::new(&mut a.speed_dps, 45.0..=900.0).step_by(15.0).suffix("°/s"));
+            }
+            note(ui, "Keep walking \"forward\" in the game and you walk along the wall in your room.");
+        });
+        card(&mut c[1], icons::CABLE, "Untwist the cable", |ui| {
+            slider_row(ui, "After", egui::Slider::new(&mut a.untangle_turns, 0.5..=5.0).step_by(0.5).suffix(" turns"));
+            note(ui, "Facing a wall with the cable twisted this much, auto-turn turns you the way that unwinds it.");
         });
     });
 }

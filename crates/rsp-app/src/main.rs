@@ -1,7 +1,8 @@
 //! RSPlayspace: move, turn and level your SteamVR playspace.
 //!
 //! - no flags: run with SteamVR (it's an overlay app; SteamVR starts it).
-//! - `--screenshot <dir>`: render every settings tab to PNGs, no headset.
+//! - `--screenshot <dir>`: render every dashboard tab to 1920 × 1080 PNGs
+//!   (store pictures, UI checks), no headset.
 
 // A GUI app: never opens a console window.
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -135,10 +136,20 @@ fn screenshots(dir: &Path) -> Result<()> {
             yaw: 0.5,
         },
     });
+    for (name, pos, yaw) in [
+        ("Couch", [1.2, 0.0, -0.6], -1.57),
+        ("Cockpit", [0.0, -0.35, 0.4], 0.0),
+    ] {
+        s.offsets.profiles.push(rsp_core::settings::Profile {
+            name: name.into(),
+            offset: Offset { pos, yaw },
+        });
+    }
     s.floor.last_fix = Some(0.023);
     let status = Status {
         ready: true,
         turns: 1.6,
+        note: "Floor moved -2.3 cm".into(),
         ..Default::default()
     };
     let offset = Offset {
@@ -146,15 +157,17 @@ fn screenshots(dir: &Path) -> Result<()> {
         yaw: 0.26,
     };
     let tabs = [
-        (ui::Tab::Move, "move"),
-        (ui::Tab::Turn, "turn"),
-        (ui::Tab::Floor, "floor"),
-        (ui::Tab::AutoTurn, "autoturn"),
-        (ui::Tab::Profiles, "profiles"),
+        (ui::Tab::Move, "dashboard-move"),
+        (ui::Tab::Turn, "dashboard-turn"),
+        (ui::Tab::Floor, "dashboard-floor"),
+        (ui::Tab::AutoTurn, "dashboard-autoturn"),
+        (ui::Tab::Profiles, "dashboard-profiles"),
     ];
     let mut written: Vec<PathBuf> = Vec::new();
     for (tab, name) in tabs {
-        let mut panel = gpu::Panel::new(&g, [1500, 900], 1.5, false)?;
+        // 1920 × 1080 (store size) with the dashboard's layout: the same
+        // 1067 × 600 points as in VR, drawn at 1.8 px per point.
+        let mut panel = gpu::Panel::new(&g, [1920, 1080], 1.8, false)?;
         let mut page = ui::Page::on(tab);
         let view = ui::View {
             status: &status,
@@ -164,7 +177,7 @@ fn screenshots(dir: &Path) -> Result<()> {
             self_recentering: false,
             version: env!("CARGO_PKG_VERSION"),
             ovras_settings: true,
-            ovras_autolaunch: Some(true),
+            ovras_autolaunch: Some(false),
         };
         // Twice: egui lays out on the first frame.
         for _ in 0..2 {
