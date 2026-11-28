@@ -16,6 +16,19 @@ use anyhow::{Context, Result};
 use rsp_core::settings::Settings;
 use std::path::{Path, PathBuf};
 
+/// The release tag's version (with any `-beta.N`), stamped by the release
+/// workflow; a local build shows the Cargo version.
+pub const VERSION: &str = match option_env!("RSP_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+/// The commit a release was built from (empty for local builds).
+pub const COMMIT: &str = match option_env!("RSP_COMMIT") {
+    Some(c) => c,
+    None => "",
+};
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     init_logging();
@@ -24,7 +37,7 @@ fn main() {
             args.get(1).map(String::as_str).unwrap_or("screenshots"),
         )),
         Some("--version") => {
-            println!("rsplayspace {}", env!("CARGO_PKG_VERSION"));
+            println!("rsplayspace {VERSION} {COMMIT}");
             Ok(())
         }
         _ => run_vr(),
@@ -44,8 +57,9 @@ fn run_vr() -> Result<()> {
     let first_run = !path.exists();
     let mut s = Settings::load(&path);
     tracing::info!(
-        "RSPlayspace {} starting; settings {}",
-        env!("CARGO_PKG_VERSION"),
+        "RSPlayspace {} {} starting; settings {}",
+        VERSION,
+        COMMIT,
         path.display()
     );
     // Switching from OpenVR Advanced Settings: bring its settings over once.
@@ -179,7 +193,7 @@ fn screenshots(dir: &Path) -> Result<()> {
             self_recentering: false,
             wireless: false,
             preview_only: false,
-            version: env!("CARGO_PKG_VERSION"),
+            version: VERSION,
             ovras_settings: true,
             ovras_autolaunch: Some(false),
         };

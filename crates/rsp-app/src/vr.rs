@@ -342,7 +342,7 @@ pub fn run(settings_path: &Path, mut s: Settings, note: Option<String>) -> Resul
                 headset: &identity,
                 self_recentering: frame.self_recentering,
                 wireless: frame.wireless,
-                version: env!("CARGO_PKG_VERSION"),
+                version: crate::VERSION,
                 ovras_settings,
                 ovras_autolaunch,
             };
