@@ -121,7 +121,8 @@ pub fn install_style(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
-// ── Icons (RSOverlay's: white 48-unit SVGs, tinted at runtime) ────────
+// ── Icons: Tabler Icons 3.24.0 (MIT, icons/LICENSE-tabler-icons.txt),
+// white, tinted at runtime, like RSOverlay. brand.svg is our own mark. ──
 
 mod icons {
     use egui::ImageSource;
@@ -149,7 +150,8 @@ mod icons {
 /// Raster at the VR pixel density so icons stay crisp (egui rasterises
 /// SVGs at point size otherwise).
 fn icon(source: egui::ImageSource<'static>, size: f32, tint: Color32) -> egui::Image<'static> {
-    let scale = (size * 2.25 * 1.5 / 48.0).max(1.0);
+    // Tabler's 24-unit viewBox.
+    let scale = (size * 2.25 * 1.5 / 24.0).max(1.0);
     egui::Image::new(source)
         .fit_to_original_size(scale)
         .max_size(egui::vec2(size, size))

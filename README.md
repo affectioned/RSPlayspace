@@ -115,3 +115,8 @@ crates/
 
 MIT or Apache-2.0, at your option. RSPlayspace is a clean-room design: it
 contains no code from OpenVR Advanced Settings (GPL-3.0).
+
+Bundled third-party assets keep their own licences:
+
+- Fonts: Inter, SIL Open Font License (`crates/rsp-app/fonts/`)
+- Icons: [Tabler Icons](https://tabler.io/icons), MIT (`crates/rsp-app/icons/`)
