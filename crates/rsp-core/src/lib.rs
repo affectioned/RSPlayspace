@@ -3,5 +3,6 @@
 
 pub mod autoturn;
 pub mod engine;
+pub mod migrate;
 pub mod settings;
 pub mod space;

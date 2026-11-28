@@ -99,6 +99,8 @@ pub enum Action {
     SaveProfile(String),
     LoadProfile(usize),
     DeleteProfile(usize),
+    ImportOvras,
+    StopOvrasAutolaunch,
 }
 
 #[derive(Default)]
@@ -115,6 +117,10 @@ pub struct View<'a> {
     pub headset: &'a str,
     pub self_recentering: bool,
     pub version: &'a str,
+    /// OpenVR Advanced Settings: its settings file exists / SteamVR
+    /// starts it (None = not installed in SteamVR).
+    pub ovras_settings: bool,
+    pub ovras_autolaunch: Option<bool>,
 }
 
 fn card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
@@ -130,6 +136,20 @@ fn card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
             body(ui);
         });
     ui.add_space(10.0);
+}
+
+/// Note where a control is (keyed by name), so scripted-input tests can
+/// click it the way a laser would.
+fn track(ui: &egui::Ui, name: impl Into<String>, r: egui::Response) -> egui::Response {
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(egui::Id::new(("hit", name.into())), r.rect));
+    r
+}
+
+/// Where control `name` was drawn last frame.
+#[cfg(test)]
+pub fn hit_rect(ctx: &egui::Context, name: &str) -> Option<egui::Rect> {
+    ctx.data(|d| d.get_temp(egui::Id::new(("hit", name.to_string()))))
 }
 
 fn hint(ui: &mut egui::Ui, text: &str) {
@@ -182,7 +202,8 @@ impl Page {
                     }))
                     .fill(if on { ACCENT } else { BG_CARD })
                     .min_size(egui::vec2(146.0, 42.0));
-                    if ui.add(b).clicked() {
+                    let r = ui.add(b);
+                    if track(ui, t.label(), r).clicked() {
                         self.tab = t;
                     }
                 }
@@ -226,13 +247,15 @@ impl Page {
     ) {
         card(ui, "Save this offset", |ui| {
             ui.horizontal(|ui| {
-                ui.add(
+                let r = ui.add(
                     egui::TextEdit::singleline(&mut self.profile_name)
                         .hint_text("Name")
                         .desired_width(260.0),
                 );
+                track(ui, "Name", r);
                 let ok = !self.profile_name.trim().is_empty();
-                if ui.add_enabled(ok, egui::Button::new("Save")).clicked() {
+                let r = ui.add_enabled(ok, egui::Button::new("Save"));
+                if track(ui, "Save", r).clicked() {
                     out.push(Action::SaveProfile(self.profile_name.trim().to_string()));
                     self.profile_name.clear();
                 }
@@ -248,10 +271,12 @@ impl Page {
                     ui.label(RichText::new(&p.name).strong());
                     ui.label(RichText::new(describe(&p.offset)).color(FG_MUTED));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Delete").clicked() {
+                        let r = ui.button("Delete");
+                        if track(ui, format!("Delete {i}"), r).clicked() {
                             out.push(Action::DeleteProfile(i));
                         }
-                        if ui.button("Load").clicked() {
+                        let r = ui.button("Load");
+                        if track(ui, format!("Load {i}"), r).clicked() {
                             out.push(Action::LoadProfile(i));
                         }
                     });
@@ -264,6 +289,26 @@ impl Page {
                 "Put the last offset back when RSPlayspace starts",
             );
         });
+        if v.ovras_settings || v.ovras_autolaunch.is_some() {
+            card(ui, "Coming from OpenVR Advanced Settings", |ui| {
+                if v.ovras_autolaunch == Some(true) {
+                    ui.label(RichText::new("OpenVR Advanced Settings starts with SteamVR too. Both moving the playspace will fight.").color(ACCENT));
+                    let r = ui.button("Don't start it with SteamVR");
+                    if track(ui, "Stop OVRAS", r).clicked() {
+                        out.push(Action::StopOvrasAutolaunch);
+                    }
+                }
+                if v.ovras_settings {
+                    hint(ui, "Its grab, turn and auto-turn settings and saved offsets were brought over the first time RSPlayspace started.");
+                    let r = ui
+                        .button("Import them again")
+                        .on_hover_text("Saved offsets with the same name are kept");
+                    if track(ui, "Import OVRAS", r).clicked() {
+                        out.push(Action::ImportOvras);
+                    }
+                }
+            });
+        }
     }
 }
 
@@ -312,7 +357,8 @@ fn move_tab(ui: &mut egui::Ui, s: &mut Settings, v: &View, out: &mut Vec<Action>
     card(ui, "Grab the world", |ui| {
         hint(ui, "Hold the grab button (B on Index, Y / B on Touch, menu on Vive) and pull the world around you.");
         ui.horizontal(|ui| {
-            ui.checkbox(&mut s.grab.left, "Left hand");
+            let r = ui.checkbox(&mut s.grab.left, "Left hand");
+            track(ui, "Left hand", r);
             ui.checkbox(&mut s.grab.right, "Right hand");
         });
         ui.checkbox(
@@ -581,10 +627,151 @@ mod tests {
                 headset: "index",
                 self_recentering: false,
                 version: "0.1.0",
+                ovras_settings: true,
+                ovras_autolaunch: Some(true),
             };
             let _ = ctx.run(Default::default(), |c| {
                 page.show(c, &mut s, &v);
             });
+        }
+    }
+
+    /// The dashboard tab driven like SteamVR's laser mouse: real egui
+    /// frames, pointer moves and clicks at the controls' drawn spots.
+    mod laser {
+        use super::*;
+
+        /// The dashboard's size in points (1500 × 900 px at 1.5).
+        const SCREEN: egui::Vec2 = egui::vec2(1000.0, 600.0);
+
+        struct Rig {
+            ctx: egui::Context,
+            page: Page,
+            s: Settings,
+            status: Status,
+            ovras_autolaunch: Option<bool>,
+            t: f64,
+        }
+
+        impl Rig {
+            fn new() -> Rig {
+                let ctx = egui::Context::default();
+                install_style(&ctx);
+                let mut r = Rig {
+                    ctx,
+                    page: Page::default(),
+                    s: Settings::default(),
+                    status: Status::default(),
+                    ovras_autolaunch: Some(true),
+                    t: 0.0,
+                };
+                r.frame(vec![]);
+                r
+            }
+
+            fn frame(&mut self, events: Vec<egui::Event>) -> Vec<Action> {
+                self.t += 1.0 / 60.0;
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
+                    time: Some(self.t),
+                    events,
+                    ..Default::default()
+                };
+                let v = View {
+                    status: &self.status,
+                    offset: Offset::ZERO,
+                    measuring_floor: false,
+                    headset: "index",
+                    self_recentering: false,
+                    version: "0.1.0",
+                    ovras_settings: true,
+                    ovras_autolaunch: self.ovras_autolaunch,
+                };
+                let (page, s) = (&mut self.page, &mut self.s);
+                let mut out = Vec::new();
+                let _ = self.ctx.run(raw, |c| out = page.show(c, s, &v));
+                out
+            }
+
+            /// Point at control `name` and pull the trigger (down, up).
+            fn click(&mut self, name: &str) -> Vec<Action> {
+                let r =
+                    hit_rect(&self.ctx, name).unwrap_or_else(|| panic!("{name} isn't on screen"));
+                let pos = r.center();
+                let btn = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                };
+                let mut out = self.frame(vec![egui::Event::PointerMoved(pos)]);
+                out.extend(self.frame(vec![btn(true)]));
+                out.extend(self.frame(vec![btn(false)]));
+                out.extend(self.frame(vec![]));
+                out
+            }
+        }
+
+        #[test]
+        fn tabs_switch_pages() {
+            let mut r = Rig::new();
+            assert_eq!(r.page.tab, Tab::Move);
+            r.click("Profiles");
+            assert_eq!(r.page.tab, Tab::Profiles);
+            r.click("Floor");
+            assert_eq!(r.page.tab, Tab::Floor);
+        }
+
+        #[test]
+        fn a_checkbox_changes_the_setting() {
+            let mut r = Rig::new();
+            assert!(r.s.grab.left);
+            r.click("Left hand");
+            assert!(!r.s.grab.left);
+            r.click("Left hand");
+            assert!(r.s.grab.left);
+        }
+
+        #[test]
+        fn saving_a_profile_takes_the_typed_name() {
+            let mut r = Rig::new();
+            r.click("Profiles");
+            // Save is disabled until there's a name.
+            assert!(r.click("Save").is_empty());
+            r.click("Name");
+            r.frame(vec![egui::Event::Text("Desk ".into())]);
+            let acts = r.click("Save");
+            assert_eq!(acts, vec![Action::SaveProfile("Desk".into())]);
+        }
+
+        #[test]
+        fn saved_profiles_load_and_delete_by_row() {
+            let mut r = Rig::new();
+            for n in ["A", "B"] {
+                r.s.offsets.profiles.push(rsp_core::settings::Profile {
+                    name: n.into(),
+                    offset: Offset::ZERO,
+                });
+            }
+            r.click("Profiles");
+            assert_eq!(r.click("Load 1"), vec![Action::LoadProfile(1)]);
+            assert_eq!(r.click("Delete 0"), vec![Action::DeleteProfile(0)]);
+        }
+
+        #[test]
+        fn ovras_buttons_ask_the_app() {
+            let mut r = Rig::new();
+            r.click("Profiles");
+            assert_eq!(r.click("Stop OVRAS"), vec![Action::StopOvrasAutolaunch]);
+            assert_eq!(r.click("Import OVRAS"), vec![Action::ImportOvras]);
+            // Once it no longer auto-starts, the warning and its button go.
+            r.ovras_autolaunch = Some(false);
+            r.frame(vec![]);
+            r.ctx.data_mut(|d| {
+                d.remove::<egui::Rect>(egui::Id::new(("hit", "Stop OVRAS".to_string())))
+            });
+            r.frame(vec![]);
+            assert!(hit_rect(&r.ctx, "Stop OVRAS").is_none());
         }
     }
 }

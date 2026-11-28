@@ -1321,6 +1321,36 @@ impl OpenVr {
         }
     }
 
+    fn applications(&self) -> Result<&sys::IVRApplicationsFnTable, OpenVrError> {
+        let ptr = self.interface(sys::IVRApplications_FnTable_Version)?;
+        // SAFETY: the runtime's table, valid while `self` lives.
+        Ok(unsafe { &*(ptr as *const sys::IVRApplicationsFnTable) })
+    }
+
+    /// Does SteamVR start the app `key` with itself? `None` = not installed.
+    pub fn app_autolaunch(&self, key: &str) -> Option<bool> {
+        let t = self.applications().ok()?;
+        let k = CString::new(key).ok()?;
+        // SAFETY: `k` outlives both calls.
+        unsafe {
+            (t.IsApplicationInstalled)(k.as_ptr()).then(|| (t.GetApplicationAutoLaunch)(k.as_ptr()))
+        }
+    }
+
+    pub fn set_app_autolaunch(&self, key: &str, on: bool) -> Result<(), OpenVrError> {
+        let t = self.applications()?;
+        let k = CString::new(key).map_err(|_| OpenVrError::InvalidKey)?;
+        // SAFETY: `k` outlives the call.
+        let r = unsafe { (t.SetApplicationAutoLaunch)(k.as_ptr(), on) };
+        if r != sys::EVRApplicationError_None {
+            return Err(OpenVrError::OverlayOp {
+                op: "SetApplicationAutoLaunch",
+                code: r as u32,
+            });
+        }
+        Ok(())
+    }
+
     /// Register `manifest` (absolute path to actions.json) and resolve
     /// the action set `set` ("/actions/main").
     pub fn input(&self, manifest: &std::path::Path, set: &str) -> Result<Input<'_>, OpenVrError> {

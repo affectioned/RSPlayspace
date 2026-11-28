@@ -28,6 +28,11 @@ app from the RSOverlay family, written in Rust.
 - **Cable counter:** how many turns you've physically made
 - **Profiles:** save offsets by name; optionally put the last one back at
   start
+- **Coming from OpenVR Advanced Settings:** on first start, its grab,
+  turn, recenter and auto-turn settings and saved offsets are brought over
+  (it reads OVRAS's settings file, never changes it). If OVRAS still starts
+  with SteamVR, RSPlayspace says so and can switch that off, so the two
+  don't fight over the playspace
 
 Everything is in RSPlayspace's tab in the SteamVR dashboard.
 
@@ -79,7 +84,7 @@ Windows x64, Rust stable (edition 2021).
 
 ```sh
 cargo build --release          # target/release/rsplayspace.exe
-cargo test --workspace         # no headset or GPU needed
+cargo test --workspace         # no headset or GPU needed; see docs/TESTING.md
 target/debug/rsplayspace.exe --screenshot shots   # every tab as a PNG
 ```
 

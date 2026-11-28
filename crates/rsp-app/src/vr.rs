@@ -16,6 +16,8 @@ use tracing::{info, warn};
 
 pub const APP_KEY: &str = "rsplayspace.overlay";
 pub const DASH_KEY: &str = "rsplayspace.dashboard";
+/// OpenVR Advanced Settings' SteamVR app key (Steam and GitHub builds).
+const OVRAS_KEY: &str = "steam.overlay.1009850";
 
 /// Dashboard texture: 1500 × 900 px at 1.5 px/pt = 1000 × 600 pt.
 const DASH_PX: [u32; 2] = [1500, 900];
@@ -149,7 +151,7 @@ fn self_recentering(identity: &str) -> bool {
     identity.contains("frame")
 }
 
-pub fn run(settings_path: &Path, mut s: Settings) -> Result<()> {
+pub fn run(settings_path: &Path, mut s: Settings, note: Option<String>) -> Result<()> {
     let vr = OpenVr::init().context("starting OpenVR")?;
     let system = vr.system().context("IVRSystem")?;
     let overlay = vr.overlay().context("IVROverlay")?;
@@ -194,6 +196,14 @@ pub fn run(settings_path: &Path, mut s: Settings) -> Result<()> {
         Offset::ZERO
     };
     let mut engine = Engine::new(&steam, start_offset);
+    if let Some(n) = note {
+        engine.status.note = n;
+    }
+    let ovras_settings = rsp_core::migrate::ovras_ini().is_some();
+    let mut ovras_autolaunch = vr.app_autolaunch(OVRAS_KEY);
+    if ovras_autolaunch == Some(true) {
+        warn!("OpenVR Advanced Settings also starts with SteamVR; its playspace moves will fight ours");
+    }
     let mut page = Page::default();
     let mut identity = system.hmd_identity();
     let mut pads = [Pad::Other; 2];
@@ -306,6 +316,8 @@ pub fn run(settings_path: &Path, mut s: Settings) -> Result<()> {
                 headset: &identity,
                 self_recentering: frame.self_recentering,
                 version: env!("CARGO_PKG_VERSION"),
+                ovras_settings,
+                ovras_autolaunch,
             };
             let mut acts = Vec::new();
             let repaint = panel.render(&gpu, raw_in, |ctx| acts = page.show(ctx, &mut s, &view));
@@ -318,7 +330,22 @@ pub fn run(settings_path: &Path, mut s: Settings) -> Result<()> {
             next_ui = repaint.map(|d| Instant::now() + d.max(Duration::from_millis(16)));
             dirty_ui = !acts.is_empty();
             for act in acts {
-                handle(act, &mut engine, &steam, &mut s);
+                match act {
+                    Action::StopOvrasAutolaunch => match vr.set_app_autolaunch(OVRAS_KEY, false) {
+                        Ok(()) => {
+                            info!("OpenVR Advanced Settings no longer starts with SteamVR");
+                            ovras_autolaunch = vr.app_autolaunch(OVRAS_KEY);
+                        }
+                        Err(e) => warn!("turning off OpenVR Advanced Settings' auto-launch: {e}"),
+                    },
+                    Action::ImportOvras => {
+                        if let Some(r) = crate::import_ovras(&mut s) {
+                            engine.status.note =
+                                format!("Imported again ({} new saved offsets)", r.profiles);
+                        }
+                    }
+                    act => handle(act, &mut engine, &steam, &mut s),
+                }
             }
         } else if !shown {
             pending_ui.clear();
@@ -375,6 +402,8 @@ fn handle(act: Action, engine: &mut Engine, steam: &Steam, s: &mut Settings) {
                 s.offsets.profiles.remove(i);
             }
         }
+        // Handled in the loop (they need OpenVR / the settings file).
+        Action::ImportOvras | Action::StopOvrasAutolaunch => {}
     }
 }
 

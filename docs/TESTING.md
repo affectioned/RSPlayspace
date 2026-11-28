@@ -1,0 +1,49 @@
+# Testing without a headset
+
+Same rules as RSOverlay: changes are verified automatically, by a person
+or an AI agent, without putting on a headset. Headset testing is for what
+genuinely needs SteamVR (listed at the end).
+
+```sh
+cargo test --workspace                 # everything below that runs anywhere
+cargo test --workspace -- --ignored    # + live tests on this PC (see each)
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+## Harnesses
+
+| What | Where | How it works |
+|---|---|---|
+| **Playspace engine** | `crates/rsp-core/src/engine.rs` (tests) | The whole VR loop's decisions (grabbing, hand-over-hand, glitch frames, recenters in reset / keep / automatic mode, room setup, snap and smooth turn, Fix floor and Undo, crash recovery on start, clean exit) run as scripted frames against `Fake`, a stand-in for SteamVR's chaperone working copy, preview and live config. Asserts on what a game would see (a device's standing pose) and on what reached SteamVR (preview on / off, commits). |
+| **Playspace math** | `crates/rsp-core/src/space.rs` | Zero poses, seated following standing, bounds staying in the room, grab and turn keeping the grabbed point and the pivot still, zero-pose validation. |
+| **Auto-turn and cable counter** | `crates/rsp-core/src/autoturn.rs` | A 3 × 3 m room: straight and slanted approaches, walls behind, re-arm distance, corners, untwisting, smooth turns over time, the counter across the ±180° seam, tracking gaps and recenters. |
+| **UI with laser input** | `crates/rsp-app/src/ui.rs` (`laser` tests) | Real egui frames fed with SteamVR-style pointer moves and clicks at each control's drawn spot (`track` records them): tabs, checkboxes changing settings, typing and saving a profile, row buttons, the OVRAS buttons. |
+| **Settings** | `crates/rsp-core/src/settings.rs` | TOML round trip, defaults for missing keys, a broken file set aside. |
+| **OVRAS import** | `crates/rsp-core/src/migrate.rs` | A sample of OVRAS's Qt ini: every mapped setting, unit conversions, numbered offset profiles, no duplicates on re-import, bad values ignored. |
+| **OVRAS import, live** | `migrate::imports_the_real_ovras_ini` (ignored) | Imports this PC's real OVRAS settings into defaults and prints the result. Reads only. |
+| **Bindings** | `crates/rsp-app/src/vr.rs` | Action manifest and every default binding parse; held actions never use "double" (SteamVR only pulses it). |
+| **OpenVR bindings** | `crates/rsp-openvr` | Every bound vtable slot is pinned by a compile-time assert against Valve's headers (v1.12.5 for IVROverlay_024). |
+| **Images** | `rsplayspace --screenshot DIR` | Headless renders of every dashboard tab. Look at them to check layout. |
+
+## Rules for new work
+
+- Every feature or fix comes with a way to verify it here: a unit /
+  scripted-session test, a fake for the SteamVR or OS part, or a render
+  to look at. Build the harness as part of the change.
+- Never test with side effects on the real desktop or SteamVR (moving the
+  real playspace, committing a chaperone, launching SteamVR); use a
+  sandbox like the ones above.
+- Only call something "needs headset testing" when no harness can reach
+  it, and say why.
+
+## Still needs a headset
+
+- **SteamVR's real behaviour with the preview:** that the working-set
+  preview moves the origin the same frame, keeps the bounds in the room,
+  and that a crash leaves nothing behind. Only the real compositor
+  implements it.
+- **The Steam Frame's recenter bursts:** the 1.5 s quiet spell is from
+  logs, not a live headset.
+- **The OVRAS rotation sign:** imported profiles assume OVRAS turns the
+  same way we do; check one turned profile.
+- **How it feels:** grab comfort, the dashboard's size and text.

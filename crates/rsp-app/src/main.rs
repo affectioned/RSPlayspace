@@ -39,13 +39,43 @@ fn run_vr() -> Result<()> {
         return Ok(());
     };
     let path = Settings::path();
-    let s = Settings::load(&path);
+    let first_run = !path.exists();
+    let mut s = Settings::load(&path);
     tracing::info!(
         "RSPlayspace {} starting; settings {}",
         env!("CARGO_PKG_VERSION"),
         path.display()
     );
-    vr::run(&path, s)
+    // Switching from OpenVR Advanced Settings: bring its settings over once.
+    let mut note = None;
+    if first_run {
+        if let Some(r) = import_ovras(&mut s) {
+            note = Some(format!(
+                "Brought over your OpenVR Advanced Settings ({} saved offsets)",
+                r.profiles
+            ));
+            if let Err(e) = s.save(&path) {
+                tracing::warn!("saving imported settings: {e:#}");
+            }
+        }
+    }
+    vr::run(&path, s, note)
+}
+
+/// Import OpenVR Advanced Settings' settings into `s`, if it has any.
+pub fn import_ovras(s: &mut Settings) -> Option<rsp_core::migrate::Report> {
+    use rsp_core::migrate;
+    let p = migrate::ovras_ini()?;
+    let text = std::fs::read_to_string(&p)
+        .map_err(|e| tracing::warn!("reading {}: {e}", p.display()))
+        .ok()?;
+    let r = migrate::import(&migrate::Ini::parse(&text), s);
+    tracing::info!(
+        "imported from OpenVR Advanced Settings: {} settings, {} saved offsets",
+        r.settings,
+        r.profiles
+    );
+    Some(r)
 }
 
 /// Log to `%APPDATA%\RSPlayspace\rsplayspace.log` (fresh each run) and
@@ -133,6 +163,8 @@ fn screenshots(dir: &Path) -> Result<()> {
             headset: "valve index",
             self_recentering: false,
             version: env!("CARGO_PKG_VERSION"),
+            ovras_settings: true,
+            ovras_autolaunch: Some(true),
         };
         // Twice: egui lays out on the first frame.
         for _ in 0..2 {
