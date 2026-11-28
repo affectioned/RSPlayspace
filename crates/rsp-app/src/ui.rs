@@ -424,7 +424,7 @@ impl Page {
         ui.horizontal(|ui| {
             ui.set_height(36.0);
             ui.add_space(8.0);
-            ui.add(icon(icons::BRAND, 22.0, ACCENT));
+            ui.add(icon(icons::BRAND, 28.0, ACCENT));
             ui.add_space(2.0);
             ui.label(
                 RichText::new("RSPlayspace")
