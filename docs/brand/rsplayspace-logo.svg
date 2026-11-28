@@ -1,31 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#17171A"/>
-      <stop offset="1" stop-color="#050506"/>
-    </linearGradient>
-    <linearGradient id="lit" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#F4AABB"/>
-      <stop offset="1" stop-color="#DC7690"/>
-    </linearGradient>
-    <linearGradient id="room" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#5E3742"/>
-      <stop offset="1" stop-color="#3E242C"/>
-    </linearGradient>
-  </defs>
-  <!-- Tile -->
-  <rect x="8" y="8" width="1008" height="1008" rx="232" fill="url(#bg)"/>
-  <rect x="9.5" y="9.5" width="1005" height="1005" rx="230.5" fill="none" stroke="#2C2C31" stroke-width="3"/>
-  <g transform="translate(0 -68)">
-  <!-- Your room's floor, seen at an angle. -->
-  <path d="M440 548 L728 704 L440 860 L152 704 Z" fill="url(#room)"/>
-  <!-- The playspace, moved: lifted and shifted, outlined in rose with
-       its grid, you at the centre. -->
-  <path d="M584 300 L872 456 L584 612 L296 456 Z" fill="#E88FA2" fill-opacity="0.14" stroke="url(#lit)" stroke-width="22" stroke-linejoin="round"/>
-  <g stroke="#E88FA2" stroke-width="8" stroke-opacity="0.45" stroke-linecap="round">
-    <path d="M440 378 L728 534"/>
-    <path d="M728 378 L440 534"/>
-  </g>
-  <circle cx="584" cy="456" r="40" fill="url(#lit)"/>
-  </g>
+  <rect x="8" y="8" width="1008" height="1008" rx="232" fill="#0B0B0D"/>
+  <rect x="9.5" y="9.5" width="1005" height="1005" rx="230.5" fill="none" stroke="#2A2A2F" stroke-width="3"/>
+  <path d="M512 520 L784 666 L512 812 L240 666 Z" fill="none" stroke="#E88FA2" stroke-opacity="0.4" stroke-width="40" stroke-linejoin="round"/>
+  <path d="M512 248 L784 394 L512 540 L240 394 Z" fill="#0B0B0D" stroke="#E88FA2" stroke-width="40" stroke-linejoin="round"/>
+  <circle cx="512" cy="394" r="44" fill="#E88FA2"/>
 </svg>
