@@ -301,6 +301,8 @@ pub enum Action {
     DeleteProfile(usize),
     ImportOvras,
     StopOvrasAutolaunch,
+    /// SteamVR's controller bindings screen for RSPlayspace.
+    OpenBindings,
 }
 
 #[derive(Default)]
@@ -641,6 +643,9 @@ fn move_page(ui: &mut egui::Ui, s: &mut Settings, v: &View, out: &mut Vec<Action
             });
             ui.checkbox(&mut s.grab.show_bounds, "Show the chaperone while moving");
             note(ui, "B on Index · Y / B on Touch · menu on Vive · Y / d-pad up on Steam Frame");
+            if ui.button("Controller bindings").on_hover_text("SteamVR's bindings screen for RSPlayspace: change which buttons grab, turn and reset").clicked() {
+                out.push(Action::OpenBindings);
+            }
         });
         // Where you are is in the header; this card changes it.
         card(&mut c[1], icons::MOVE, "Offset", |ui| {

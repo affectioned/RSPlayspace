@@ -365,6 +365,11 @@ pub fn run(settings_path: &Path, mut s: Settings, note: Option<String>) -> Resul
                         }
                         Err(e) => warn!("turning off OpenVR Advanced Settings' auto-launch: {e}"),
                     },
+                    Action::OpenBindings => {
+                        if !input.open_binding_ui(APP_KEY, false) {
+                            warn!("SteamVR didn't open the bindings screen");
+                        }
+                    }
                     Action::ImportOvras => {
                         if let Some(r) = crate::import_ovras(&mut s) {
                             engine.status.note =
@@ -431,7 +436,7 @@ fn handle(act: Action, engine: &mut Engine, steam: &Steam, s: &mut Settings) {
             }
         }
         // Handled in the loop (they need OpenVR / the settings file).
-        Action::ImportOvras | Action::StopOvrasAutolaunch => {}
+        Action::ImportOvras | Action::StopOvrasAutolaunch | Action::OpenBindings => {}
     }
 }
 
