@@ -18,14 +18,31 @@ they need a driver and are out of scope.
 
 | When | What |
 |---|---|
-| Start | hide preview, revert working copy, read the base (validated) |
+| Start | hide preview, revert working copy; put back a crashed run's room (`offsets.room`); read the base (validated) |
 | Offset changes | set working standing + seated zero poses, show preview |
-| Offset back to zero, not grabbing | hide preview, revert (SteamVR owns the origin) |
-| Fix floor / Undo | revert, set the new base, commit Live, revert, re-read |
-| Exit (SteamVR quit) | hide preview, revert |
+| Still for 0.3 s | commit the offset to Live (SteamVR's dashboard and laser use the live room, not the preview), remember the base in `offsets.room` |
+| Offset back to zero | preview the base at once, commit it once still |
+| Fix floor / Undo | set the new base, commit Live, re-read |
+| Exit (SteamVR quit) | commit the base back, hide preview, revert |
 
 Nothing is committed during motion. Collision bounds aren't edited: SteamVR
 keeps them in the room while the preview moves the origin.
+
+### Headsets that own their room setup (Steam Frame)
+
+Measured on a Steam Frame (SteamVR 2.18.4): a Live commit is undone ~10 ms
+later, `StandingZeroPoseReset` echoes arrive every ~1.5 s, and the live
+pose sometimes becomes one of our previews (current or from earlier in a
+drag). So on headsets that recenter by themselves, or that undo a commit:
+
+- never commit: moves stay a preview, Fix floor goes into the offset's height;
+- a zero-pose event whose live pose is the base or any preview from the
+  last 10 s is ours, not a recenter (reading those as recenters dropped the
+  user to the floor or moved them metres away);
+- while the SteamVR dashboard is open the preview is hidden, so the
+  dashboard (placed from the live room) opens in reach.
+
+Filed as [openvr#1939](https://github.com/ValveSoftware/openvr/issues/1939).
 
 ## Grabbing
 

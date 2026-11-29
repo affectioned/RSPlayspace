@@ -764,7 +764,11 @@ fn floor_page(ui: &mut egui::Ui, s: &mut Settings, v: &View, out: &mut Vec<Actio
             }
         });
         card(&mut c[1], icons::CONTROLLER, "Good to know", |ui| {
-            ui.label(body_muted("This changes your room setup's floor for every app, not just while RSPlayspace runs."));
+            if v.preview_only {
+                ui.label(body_muted("This headset keeps its own room setup, so the fix goes into your offset's height: it lasts while RSPlayspace runs and comes back with your offset."));
+            } else {
+                ui.label(body_muted("This changes your room setup's floor for every app, not just while RSPlayspace runs."));
+            }
             ui.label(body_muted("Index and Vive controllers' shapes are known, face up or face down. Other controllers are measured from their centre."));
         });
     });

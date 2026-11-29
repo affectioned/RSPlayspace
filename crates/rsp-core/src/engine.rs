@@ -310,6 +310,14 @@ impl Engine {
 
     /// Put the room setup back to how it was before the first floor fix.
     pub fn undo_floor(&mut self, rt: &dyn Runtime, s: &mut Settings) {
+        // A fix made in the offset (preview-only headsets): take it out.
+        if s.floor.original.is_none() {
+            if let Some(dy) = s.floor.last_fix.take() {
+                self.offset.pos[1] -= dy;
+                self.status.note = "Floor fix undone".into();
+            }
+            return;
+        }
         let Some(orig) = s
             .floor
             .original
@@ -701,6 +709,19 @@ impl Engine {
         let roll = m.roll_sin.atan2(m.roll_cos);
         let face_up = roll.abs() <= std::f32::consts::FRAC_PI_2;
         let dy = space::floor_fix(m.y, f.pads[m.side.index()].rest_height(face_up));
+        // The Steam Frame puts its room setup back after any write, so
+        // there the fix goes into your offset's height instead (Undo
+        // takes it back out).
+        if self.save_refused {
+            self.offset.pos[1] += dy;
+            self.moved_at = f.now;
+            s.floor.last_fix = Some(s.floor.last_fix.unwrap_or(0.0) + dy);
+            self.status.note = format!("Floor moved {:+.1} cm", -dy * 100.0);
+            tracing::info!(
+                "floor fixed by {dy:+.4} m (in the offset: the headset owns its room setup)"
+            );
+            return;
+        }
         let Some(b) = self.base else { return };
         // Keep the room setup from before the *first* fix, for Undo.
         s.floor.original.get_or_insert(space::to_m34(&b.standing));
@@ -1617,5 +1638,65 @@ mod tests {
         }
         assert_eq!(e.offset, off);
         assert!(rt.standing(probe).abs_diff_eq(want, 1e-3), "no drift");
+    }
+
+    /// The Frame undoes room-setup writes: Fix floor goes into the offset
+    /// there, and Undo takes it back out.
+    #[test]
+    fn fix_floor_on_the_steam_frame_goes_into_the_offset() {
+        let rt = Fake::new(base());
+        *rt.undo_saves.borrow_mut() = true;
+        let mut s = settings();
+        let start = Offset {
+            pos: [0.4, -0.3, 0.0],
+            yaw: 0.5,
+        };
+        let mut e = Engine::new(&rt, start, None);
+        let mut f = frame(0.0);
+        f.self_recentering = true;
+        e.tick(&rt, &mut s, &f);
+        // An Index controller lying face up, its origin 8 cm up in the
+        // room: the floor is 5.15 cm off (as in the test above).
+        let probe = at(0.0, 0.08, 0.0);
+        let before = rt.standing(probe).translation.y;
+        e.fix_floor();
+        f.hands = [Some(probe), Some(at(0.3, 1.0, 0.0))];
+        f.pads = [Pad::Knuckles, Pad::Knuckles];
+        for k in 0..FLOOR_SAMPLES {
+            f.now = 0.1 + k as f64 * 0.011;
+            e.tick(&rt, &mut s, &f);
+        }
+        assert!(!e.measuring_floor());
+        assert_eq!(*rt.commits.borrow(), 0, "nothing written to the room setup");
+        let moved = before - rt.standing(probe).translation.y;
+        assert!(
+            (moved - 0.0515).abs() < 1e-3,
+            "the floor came up 5.15 cm: {moved}"
+        );
+        e.undo_floor(&rt, &mut s);
+        assert!((e.offset.pos[1] - start.pos[1]).abs() < 1e-5);
+        assert!(s.floor.last_fix.is_none());
+    }
+
+    #[test]
+    fn smooth_turn_turns_at_the_set_speed() {
+        let rt = Fake::new(base());
+        let mut s = settings();
+        s.turn.smooth_dps = 90.0;
+        let mut e = Engine::new(&rt, Offset::ZERO, None);
+        e.tick(&rt, &mut s, &frame(0.0));
+        for k in 1..=100 {
+            e.tick(
+                &rt,
+                &mut s,
+                &Frame {
+                    smooth: 1.0,
+                    ..frame(k as f64 * 0.01)
+                },
+            );
+        }
+        // One second at 90°/s.
+        let deg = e.offset.yaw.to_degrees();
+        assert!((deg - 90.0).abs() < 1.0, "{deg}");
     }
 }

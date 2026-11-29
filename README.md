@@ -3,7 +3,10 @@
 Move, turn and level your SteamVR playspace. A small, standalone overlay
 app from the RSOverlay family, written in Rust.
 
-> Private work in progress. Steam release planned.
+> Public beta. Steam release planned. Tested on a Steam Frame (with its
+> own and Index controllers); other headsets are covered by simulated
+> tests and should work. Reports welcome:
+> [issues](https://github.com/affectioned/RSPlayspace/issues).
 
 ![Move: grab the world, nudge the offset, choose what a recenter does](docs/store/dashboard-move.png)
 
@@ -48,12 +51,21 @@ Everything is in RSPlayspace's tab in the SteamVR dashboard.
 
 ## How it moves the playspace
 
-The offset is shown through SteamVR's chaperone *working copy* preview
-and is never committed while you move. If RSPlayspace closes or crashes,
-SteamVR still has your room setup untouched; on start and exit the
-working copy is reverted. With no offset the preview is off, so SteamVR
-owns the origin, as if RSPlayspace weren't there. Only Fix floor writes
-to your room setup, and it keeps a copy for Undo.
+While you move, the offset is shown through SteamVR's chaperone *working
+copy* preview. Once you've been still for a moment it's saved into your
+room setup, so SteamVR (its dashboard and laser included) sees the moved
+room; on exit the room setup you had is put back, and a crash is
+repaired at the next start. With no offset SteamVR owns the origin, as if
+RSPlayspace weren't there. Fix floor writes your room setup's floor and
+keeps a copy for Undo.
+
+**Steam Frame:** the Frame keeps its own room setup and puts it back
+right after any app changes it, so there moves stay a preview (nothing
+is ever written) and Fix floor goes into your offset's height. SteamVR
+places its dashboard from the real room setup, not the preview, so
+while the dashboard is open your offset pauses and comes back when you
+close it: otherwise the dashboard would open out of reach. Reported to
+Valve as [openvr#1939](https://github.com/ValveSoftware/openvr/issues/1939).
 
 Hand motion is measured in raw tracking space, which the offset doesn't
 move, so moving the world can't feed back into the next frame. Frames
@@ -77,12 +89,12 @@ Settings issues this design learns from.
 
 ## Performance targets
 
-| | Target |
-|---|---|
-| Cold start → ready in VR | < 1 s |
-| Idle RAM | < 60 MB |
-| Idle CPU | < 1 % |
-| Added latency while dragging | none (applied the same frame) |
+| | Target | Measured (Steam Frame, 2026-11-28) |
+|---|---|---|
+| Cold start → ready in VR | < 1 s | 0.6–1.8 s in the logs (start → headset found) |
+| Idle RAM | < 60 MB | ~148 MB working set: over target, mostly the GPU device for the dashboard tab; being worked on |
+| Idle CPU | < 1 % | ~2 % of one core (0.08 % of a 24-thread CPU) |
+| Added latency while dragging | none | none (applied the same frame) |
 
 One small loop paced to the compositor's frames does the work. The
 dashboard tab is only drawn while it's open, and only when something on it

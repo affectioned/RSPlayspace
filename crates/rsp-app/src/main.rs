@@ -103,8 +103,9 @@ fn init_logging() {
     let file = std::fs::File::create(dir.join("rsplayspace.log")).ok();
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         EnvFilter::new(
-            // rsp_core at debug while testing on the Steam Frame: its
-            // room-setup events are only visible there.
+            // During the beta, rsp_core at debug: room-setup checks, grabs
+            // and the dashboard, so a tester's log explains a bug report.
+            // Local only (a few hundred KB an hour on a Steam Frame).
             "info,rsp_core=debug,wgpu_core=warn,wgpu_hal=warn,naga=warn",
         )
     });

@@ -291,7 +291,7 @@ pub fn run(settings_path: &Path, mut s: Settings, note: Option<String>) -> Resul
             let (l, r) = (d(Hand::Left), d(Hand::Right));
             let st = (upd, l.active, l.down, r.active, r.down, dashboard_open);
             if st != grab_diag {
-                info!(
+                tracing::debug!(
                     "grab input: update {upd}, left active {} down {}, right active {} down {}, dashboard open {dashboard_open}",
                     l.active, l.down, r.active, r.down
                 );
