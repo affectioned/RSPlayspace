@@ -3,6 +3,7 @@
 //! accent rule, flat graphite cards with an icon and title, accent pill
 //! selectors, muted row labels, and the "app · page · version" footer.
 
+use crate::update::{self, Install, Mode, Release};
 use egui::{Color32, RichText};
 use rsp_core::engine::{Side, Status};
 use rsp_core::settings::{OnRecenter, Pivot, Settings, TurnStyle};
@@ -145,6 +146,10 @@ mod icons {
     svg_icon!(CONTROLLER, "controller.svg");
     svg_icon!(CABLE, "cable.svg");
     svg_icon!(IMPORT, "import.svg");
+    svg_icon!(ABOUT, "about.svg");
+    svg_icon!(UPDATE, "update.svg");
+    svg_icon!(NOTES, "notes.svg");
+    svg_icon!(HELP, "help.svg");
 }
 
 /// Raster at the VR pixel density so icons stay crisp (egui rasterises
@@ -257,15 +262,17 @@ pub enum Tab {
     Floor,
     AutoTurn,
     Profiles,
+    About,
 }
 
 impl Tab {
-    const ALL: [Tab; 5] = [
+    const ALL: [Tab; 6] = [
         Tab::Move,
         Tab::Turn,
         Tab::Floor,
         Tab::AutoTurn,
         Tab::Profiles,
+        Tab::About,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -274,6 +281,7 @@ impl Tab {
             Tab::Floor => "Floor",
             Tab::AutoTurn => "Auto-turn",
             Tab::Profiles => "Profiles",
+            Tab::About => "About",
         }
     }
     fn icon(self) -> egui::ImageSource<'static> {
@@ -283,6 +291,7 @@ impl Tab {
             Tab::Floor => icons::FLOOR,
             Tab::AutoTurn => icons::AUTOTURN,
             Tab::Profiles => icons::PROFILES,
+            Tab::About => icons::ABOUT,
         }
     }
 }
@@ -303,6 +312,18 @@ pub enum Action {
     StopOvrasAutolaunch,
     /// SteamVR's controller bindings screen for RSPlayspace.
     OpenBindings,
+    /// Ask GitHub for a newer version now.
+    CheckUpdates,
+    /// Download, verify and swap in the offered version.
+    InstallUpdate,
+    /// Start the installed version and quit this one.
+    RestartForUpdate,
+    /// A release page (or the list of them) in the browser.
+    OpenReleasePage(String),
+    /// A new GitHub issue with the version filled in.
+    ReportProblem,
+    /// The folder with rsplayspace.log.
+    OpenLogs,
 }
 
 #[derive(Default)]
@@ -323,7 +344,8 @@ pub struct View<'a> {
     /// Moves are previews only (Steam Frame): the offset pauses while
     /// the dashboard is open.
     pub preview_only: bool,
-    pub version: &'a str,
+    /// Updates: this build's kind, what the last check found, the install.
+    pub update: &'a update::State,
     /// OpenVR Advanced Settings: its settings file exists / SteamVR
     /// starts it (None = not installed in SteamVR).
     pub ovras_settings: bool,
@@ -366,7 +388,24 @@ impl Page {
                             .size(SIZE_BODY),
                     );
                     // Version in view, so screenshots in bug reports carry it.
-                    ui.label(RichText::new(v.version).color(FG_FAINT).size(SIZE_CAPTION));
+                    ui.label(
+                        RichText::new(update::CURRENT)
+                            .color(FG_FAINT)
+                            .size(SIZE_CAPTION),
+                    );
+                    // A newer version: say so on every tab; a click goes to About.
+                    if let Some(text) = update_notice(v.update, &s.updates) {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let b = egui::Button::new(
+                                RichText::new(text).color(ACCENT).size(SIZE_BODY),
+                            )
+                            .frame(false);
+                            let r = ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if track(ui, "Update notice", r).clicked() {
+                                self.tab = Tab::About;
+                            }
+                        });
+                    }
                 });
             });
         egui::SidePanel::left("nav")
@@ -379,7 +418,10 @@ impl Page {
                 top: 14.0,
                 bottom: 16.0,
             }))
-            .show(ctx, |ui| self.nav_rail(ui));
+            .show(ctx, |ui| {
+                let dot = v.update.offered(&s.updates).is_some();
+                self.nav_rail(ui, dot)
+            });
         egui::TopBottomPanel::top("header")
             .frame(root.inner_margin(egui::Margin {
                 left: 20.0,
@@ -411,6 +453,7 @@ impl Page {
                             Tab::Floor => floor_page(ui, s, v, &mut out),
                             Tab::AutoTurn => autoturn_page(ui, s, v),
                             Tab::Profiles => self.profiles_page(ui, s, v, &mut out),
+                            Tab::About => about_page(ui, s, v, &mut out),
                         }
                     });
             });
@@ -418,8 +461,8 @@ impl Page {
     }
 
     /// Wordmark, then the labelled destinations with a rose-tinted
-    /// highlight under the current one.
-    fn nav_rail(&mut self, ui: &mut egui::Ui) {
+    /// highlight under the current one. `update_dot`: a dot on About.
+    fn nav_rail(&mut self, ui: &mut egui::Ui, update_dot: bool) {
         let edge = ui.max_rect().right() + 6.0;
         ui.painter().line_segment(
             [
@@ -474,6 +517,10 @@ impl Page {
                 font,
                 tint,
             );
+            if t == Tab::About && update_dot {
+                let at = egui::pos2(rect.right() - 18.0, rect.center().y);
+                ui.painter().circle_filled(at, 4.0, ACCENT);
+            }
             if track(
                 ui,
                 t.label(),
@@ -799,6 +846,264 @@ fn autoturn_page(ui: &mut egui::Ui, s: &mut Settings, v: &View) {
     });
 }
 
+// ── About: version, updates, release notes, help ──────────────────────
+
+/// The footer's line when a newer version is waiting.
+fn update_notice(u: &update::State, prefs: &rsp_core::settings::UpdatesCfg) -> Option<String> {
+    let r = u.offered(prefs)?;
+    Some(match &u.install {
+        Install::Ready(tag) => format!("{tag} installed: restart RSPlayspace to finish"),
+        Install::Downloading { .. } | Install::Installing => format!("Installing {}…", r.tag),
+        _ if r.prerelease => format!("Test build {} available", r.tag),
+        _ => format!("RSPlayspace {} available", r.tag),
+    })
+}
+
+fn about_page(ui: &mut egui::Ui, s: &mut Settings, v: &View, out: &mut Vec<Action>) {
+    ui.columns(2, |c| {
+        card(&mut c[0], icons::UPDATE, "Updates", |ui| {
+            // The version first: what a bug report needs.
+            ui.horizontal(|ui| {
+                ui.label(body_muted("Version"));
+                ui.label(RichText::new(update::CURRENT).font(medium(SIZE_BODY)).color(FG_PRIMARY));
+                if let Some(commit) = update::COMMIT {
+                    ui.label(caption(&format!("commit {commit}")));
+                }
+            });
+            updates_card(ui, s, v.update, out);
+        });
+        card(&mut c[1], icons::HELP, "Something wrong?", |ui| {
+            ui.label(body_muted("Report it with your version filled in, and attach rsplayspace.log from the logs folder. It starts fresh each run, so grab it before restarting SteamVR."));
+            ui.horizontal_wrapped(|ui| {
+                let r = ui.button("Report a problem").on_hover_text("Opens a new GitHub issue in your browser");
+                if track(ui, "Report a problem", r).clicked() {
+                    out.push(Action::ReportProblem);
+                }
+                let r = ui.button("Open logs folder");
+                if track(ui, "Open logs", r).clicked() {
+                    out.push(Action::OpenLogs);
+                }
+            });
+        });
+        card(&mut c[1], icons::NOTES, "What's new", |ui| {
+            match update::NOTES.filter(|n| !n.trim().is_empty()) {
+                Some(notes) => notes_ui(ui, notes),
+                None => {
+                    ui.label(body_muted("Release builds show their release notes here."));
+                    let r = ui.button("All releases");
+                    if track(ui, "All releases", r).clicked() {
+                        out.push(Action::OpenReleasePage(update::RELEASES_URL.into()));
+                    }
+                }
+            }
+        });
+    });
+}
+
+fn updates_card(ui: &mut egui::Ui, s: &mut Settings, u: &update::State, out: &mut Vec<Action>) {
+    match u.mode {
+        Mode::Dev => {
+            ui.label(body_muted(
+                "Local build: no update checks. Release builds ask GitHub for new versions.",
+            ));
+            return;
+        }
+        Mode::Steam => {
+            ui.label(body_muted("Steam keeps RSPlayspace up to date."));
+            return;
+        }
+        Mode::Github => {}
+    }
+    match (u.offered(&s.updates).cloned(), &u.status) {
+        (Some(r), _) => available_ui(ui, s, u, &r, out),
+        (None, update::Status::Checking) => {
+            ui.label(body_muted("Checking…"));
+        }
+        (None, update::Status::Failed(_)) => {
+            ui.label(body_muted(
+                "Couldn't reach GitHub. RSPlayspace tries again later.",
+            ));
+        }
+        (None, update::Status::UpToDate | update::Status::Available(_)) => {
+            ui.label(body_muted("You're up to date."));
+        }
+        (None, update::Status::Idle) => {
+            ui.label(body_muted("Not checked yet."));
+        }
+    }
+    ui.add_space(2.0);
+    let checking = u.status == update::Status::Checking;
+    let r = ui.add_enabled(!checking, egui::Button::new("Check now"));
+    if track(ui, "Check now", r).clicked() {
+        out.push(Action::CheckUpdates);
+    }
+    let r = ui.checkbox(&mut s.updates.check, "Check at start and every 6 hours");
+    track(ui, "Check automatically", r);
+    let r = ui
+        .checkbox(&mut s.updates.prereleases, "Include test builds")
+        .on_hover_text(
+            "Pre-release builds for testers. During the beta, every RSPlayspace release is one.",
+        );
+    track(ui, "Include test builds", r);
+    note(
+        ui,
+        "Only asks GitHub which version is newest. Nothing installs until you press Install.",
+    );
+}
+
+/// A newer version: its notes, then Install (with progress) or its page.
+fn available_ui(
+    ui: &mut egui::Ui,
+    s: &mut Settings,
+    u: &update::State,
+    r: &Release,
+    out: &mut Vec<Action>,
+) {
+    let kind = if r.prerelease {
+        "Test build"
+    } else {
+        "Version"
+    };
+    ui.label(
+        RichText::new(format!("{kind} {} is available", r.tag))
+            .font(medium(SIZE_BODY + 1.0))
+            .color(ACCENT),
+    );
+    if !r.notes.trim().is_empty() {
+        egui::CollapsingHeader::new(body_muted(&format!("What's new in {}", r.tag)))
+            .id_source(("whats-new", r.tag.as_str()))
+            .show(ui, |ui| notes_ui(ui, &r.notes));
+    }
+    let mb = |b: u64| b as f32 / (1024.0 * 1024.0);
+    match &u.install {
+        Install::Downloading { done, total } => {
+            let (frac, text) = match total.filter(|t| *t > 0) {
+                Some(t) => (
+                    (*done as f32 / t as f32).clamp(0.0, 1.0),
+                    format!("Downloading {:.1} / {:.1} MB", mb(*done), mb(t)),
+                ),
+                None => (0.0, format!("Downloading {:.1} MB", mb(*done))),
+            };
+            ui.add(
+                egui::ProgressBar::new(frac)
+                    .text(text)
+                    .animate(total.is_none()),
+            );
+        }
+        Install::Installing => {
+            ui.add(egui::ProgressBar::new(1.0).text("Checking and installing…"));
+        }
+        Install::Ready(tag) => {
+            ui.label(body_muted(&format!("{tag} is installed and checked.")));
+            let r = ui.button("Restart RSPlayspace").on_hover_text(
+                "Closes RSPlayspace and starts the new version. Your settings and offset are kept.",
+            );
+            if track(ui, "Restart", r).clicked() {
+                out.push(Action::RestartForUpdate);
+            }
+            note(ui, "Or it switches the next time SteamVR starts it.");
+        }
+        Install::Failed(e) => {
+            ui.label(
+                RichText::new(format!("The update didn't finish: {e}"))
+                    .size(SIZE_BODY)
+                    .color(FG_PRIMARY),
+            );
+            note(ui, "Nothing was changed.");
+            update_buttons(ui, s, r, true, out);
+        }
+        Install::Idle => update_buttons(ui, s, r, false, out),
+    }
+}
+
+fn update_buttons(
+    ui: &mut egui::Ui,
+    s: &mut Settings,
+    r: &Release,
+    failed: bool,
+    out: &mut Vec<Action>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        if r.exe_url.is_some() {
+            let label = if failed { "Try again" } else { "Install update" };
+            let b = ui.button(label).on_hover_text("Downloads the new version, checks its SHA-256 and swaps it in. You restart when it suits you.");
+            if track(ui, "Install update", b).clicked() {
+                out.push(Action::InstallUpdate);
+            }
+        }
+        let b = ui.button("Release page");
+        if track(ui, "Release page", b).clicked() {
+            out.push(Action::OpenReleasePage(r.url.clone()));
+        }
+        let b = ui.button("Skip this version");
+        if track(ui, "Skip this version", b).clicked() {
+            s.updates.skipped = r.tag.clone();
+        }
+    });
+    if r.exe_url.is_none() {
+        note(ui, "This release can only be downloaded from its page.");
+    }
+}
+
+/// Release notes (GitHub Markdown) as plain, readable text: headings
+/// bold, bullets kept, emphasis markers dropped, links as their text.
+/// Screenshot lines are for the release page and are skipped.
+fn notes_ui(ui: &mut egui::Ui, md: &str) {
+    for line in md.lines() {
+        let t = line.trim_end();
+        if t.trim_start().starts_with("![") {
+            continue;
+        }
+        if t.is_empty() {
+            ui.add_space(2.0);
+            continue;
+        }
+        if let Some(h) = t.strip_prefix("## ").or_else(|| t.strip_prefix("### ")) {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(plain(h))
+                    .font(medium(SIZE_BODY))
+                    .color(FG_PRIMARY),
+            );
+        } else if let Some(b) = t
+            .trim_start()
+            .strip_prefix("- ")
+            .or_else(|| t.trim_start().strip_prefix("* "))
+        {
+            ui.label(body_muted(&format!("•  {}", plain(b))));
+        } else if t.starts_with("**") && t.ends_with("**") {
+            ui.label(RichText::new(plain(t)).size(SIZE_BODY).color(FG_PRIMARY));
+        } else {
+            ui.label(body_muted(&plain(t)));
+        }
+    }
+}
+
+/// Markdown line → text: `**` and backticks dropped, `[text](url)` → text.
+fn plain(md: &str) -> String {
+    let mut out = String::new();
+    let mut rest = md;
+    while let Some(i) = rest.find('[') {
+        let after = &rest[i + 1..];
+        match after
+            .find("](")
+            .and_then(|j| after[j..].find(')').map(|k| (j, j + k)))
+        {
+            Some((j, end)) => {
+                out.push_str(&rest[..i]);
+                out.push_str(&after[..j]);
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push_str(&rest[..=i]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.replace("**", "").replace('`', "")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -827,6 +1132,7 @@ mod tests {
             },
         });
         let status = Status::default();
+        let up = update::State::default();
         for t in Tab::ALL {
             page.tab = t;
             let v = View {
@@ -837,7 +1143,7 @@ mod tests {
                 self_recentering: false,
                 wireless: false,
                 preview_only: false,
-                version: "0.1.0",
+                update: &up,
                 ovras_settings: true,
                 ovras_autolaunch: Some(true),
             };
@@ -860,6 +1166,7 @@ mod tests {
             page: Page,
             s: Settings,
             status: Status,
+            update: update::State,
             ovras_autolaunch: Option<bool>,
             t: f64,
         }
@@ -873,6 +1180,7 @@ mod tests {
                     page: Page::default(),
                     s: Settings::default(),
                     status: Status::default(),
+                    update: update::State::default(),
                     ovras_autolaunch: Some(true),
                     t: 0.0,
                 };
@@ -896,7 +1204,7 @@ mod tests {
                     self_recentering: false,
                     wireless: false,
                     preview_only: false,
-                    version: "0.1.0",
+                    update: &self.update,
                     ovras_settings: true,
                     ovras_autolaunch: self.ovras_autolaunch,
                 };
@@ -986,5 +1294,122 @@ mod tests {
             r.frame(vec![]);
             assert!(hit_rect(&r.ctx, "Stop OVRAS").is_none());
         }
+
+        /// A GitHub build that found `v9.9.9` with an in-app download.
+        fn found(r: &mut Rig) -> Release {
+            let rel = Release {
+                tag: "v9.9.9".into(),
+                url: format!("{}/tag/v9.9.9", update::RELEASES_URL),
+                prerelease: true,
+                notes: "## New\n- a thing\n![shot](https://example/x.png)".into(),
+                exe_url: Some("https://github.com/affectioned/RSPlayspace/releases/download/v9.9.9/x.exe".into()),
+                sha_url: Some("https://github.com/affectioned/RSPlayspace/releases/download/v9.9.9/x.exe.sha256".into()),
+            };
+            r.update = update::State {
+                mode: Mode::Github,
+                status: update::Status::Available(rel.clone()),
+                install: Install::Idle,
+            };
+            r.frame(vec![]);
+            rel
+        }
+
+        fn forget(r: &mut Rig, name: &str) {
+            r.ctx
+                .data_mut(|d| d.remove::<egui::Rect>(egui::Id::new(("hit", name.to_string()))));
+        }
+
+        #[test]
+        fn about_tab_renders_and_its_buttons_ask_the_app() {
+            let mut r = Rig::new();
+            r.click("About");
+            assert_eq!(r.page.tab, Tab::About);
+            // Help works in every build.
+            assert_eq!(r.click("Report a problem"), vec![Action::ReportProblem]);
+            assert_eq!(r.click("Open logs"), vec![Action::OpenLogs]);
+            if update::NOTES.is_none() {
+                assert_eq!(
+                    r.click("All releases"),
+                    vec![Action::OpenReleasePage(update::RELEASES_URL.into())]
+                );
+            }
+            // A local build has no update buttons.
+            assert!(hit_rect(&r.ctx, "Check now").is_none());
+
+            let rel = found(&mut r);
+            assert_eq!(r.click("Check now"), vec![Action::CheckUpdates]);
+            assert_eq!(r.click("Install update"), vec![Action::InstallUpdate]);
+            assert_eq!(
+                r.click("Release page"),
+                vec![Action::OpenReleasePage(rel.url.clone())]
+            );
+            assert!(
+                r.s.updates.prereleases,
+                "test builds are on during the beta"
+            );
+            r.click("Include test builds");
+            assert!(!r.s.updates.prereleases);
+            r.click("Check automatically");
+            assert!(!r.s.updates.check);
+        }
+
+        #[test]
+        fn install_progress_then_restart() {
+            let mut r = Rig::new();
+            r.click("About");
+            found(&mut r);
+            r.update.install = Install::Downloading {
+                done: 3 << 20,
+                total: Some(6 << 20),
+            };
+            forget(&mut r, "Install update");
+            r.frame(vec![]);
+            r.frame(vec![]);
+            assert!(
+                hit_rect(&r.ctx, "Install update").is_none(),
+                "no second install while downloading"
+            );
+            r.update.install = Install::Ready("v9.9.9".into());
+            r.frame(vec![]);
+            assert_eq!(r.click("Restart"), vec![Action::RestartForUpdate]);
+        }
+
+        #[test]
+        fn the_footer_says_an_update_is_waiting_and_skip_hides_it() {
+            let mut r = Rig::new();
+            assert!(hit_rect(&r.ctx, "Update notice").is_none());
+            found(&mut r);
+            // From any tab, the notice leads to About.
+            r.click("Floor");
+            r.click("Update notice");
+            assert_eq!(r.page.tab, Tab::About);
+            assert!(r.click("Skip this version").is_empty());
+            assert_eq!(r.s.updates.skipped, "v9.9.9");
+            forget(&mut r, "Update notice");
+            forget(&mut r, "Install update");
+            r.frame(vec![]);
+            r.frame(vec![]);
+            assert!(hit_rect(&r.ctx, "Update notice").is_none());
+            assert!(hit_rect(&r.ctx, "Install update").is_none());
+        }
+
+        #[test]
+        fn steam_builds_leave_updates_to_steam() {
+            let mut r = Rig::new();
+            r.update.mode = Mode::Steam;
+            r.click("About");
+            assert!(hit_rect(&r.ctx, "Check now").is_none());
+            assert!(hit_rect(&r.ctx, "Report a problem").is_some());
+        }
+    }
+
+    #[test]
+    fn release_notes_read_as_text() {
+        assert_eq!(
+            plain("**Grab** `x` [openvr#1939](https://github.com/x) ok"),
+            "Grab x openvr#1939 ok"
+        );
+        assert_eq!(plain("a [b c"), "a [b c");
+        assert_eq!(plain("[a](b)[c](d)"), "ac");
     }
 }

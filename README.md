@@ -46,6 +46,9 @@ renders with demo values; see [docs/store](docs/store/README.md).</sub>
   (it reads OVRAS's settings file, never changes it). If OVRAS still starts
   with SteamVR, RSPlayspace says so and can switch that off, so the two
   don't fight over the playspace
+- **Updates in the app:** About tells you when a new version is out and
+  installs it when you press Install (download, SHA-256 check, restart).
+  Never by itself
 
 Everything is in RSPlayspace's tab in the SteamVR dashboard.
 
@@ -79,7 +82,21 @@ Settings issues this design learns from.
 
 ## Privacy and security
 
-- No telemetry and no network access: RSPlayspace never goes online
+- No telemetry. The only network use is the update check, and exactly
+  this goes online:
+  - one anonymous HTTPS GET to
+    `api.github.com/repos/affectioned/RSPlayspace/releases` at start and
+    every 6 hours, to see which version is newest. It carries a generic
+    `RSPlayspace` User-Agent and nothing about you, your PC or your
+    playspace
+  - a download from this repository's GitHub releases, only when you
+    press **Install update** (the exe and its `.sha256`; the exe is
+    checked against it before it replaces the old one)
+  - **Report a problem** and **Release page** open your browser; nothing
+    is sent until you submit the issue yourself
+
+  Turn the check off in About › *Check at start and every 6 hours*.
+  Local builds and the Steam build never check
 - Settings and the log stay in `%APPDATA%\RSPlayspace`
 - Never asks for administrator rights
 - `unsafe` only at FFI boundaries; OpenVR vtable slots are pinned by
@@ -120,7 +137,7 @@ Settings › Startup / Shutdown).
 crates/
 ├── rsp-core/     playspace math, the engine (tested against a fake SteamVR), settings
 ├── rsp-openvr/   hand-rolled OpenVR bindings (shared with RSOverlay)
-└── rsp-app/      the SteamVR loop, the dashboard tab (egui + wgpu), bindings
+└── rsp-app/      the SteamVR loop, the dashboard tab (egui + wgpu), bindings, the updater
 ```
 
 ## License

@@ -13,6 +13,8 @@ pub struct Settings {
     pub recenter: RecenterCfg,
     pub autoturn: AutoTurnCfg,
     pub floor: FloorCfg,
+    pub updates: UpdatesCfg,
+    /// Last: its profiles are an array of tables.
     pub offsets: OffsetsCfg,
 }
 
@@ -165,6 +167,32 @@ pub struct FloorCfg {
     pub original: Option<crate::space::M34>,
 }
 
+/// The update notice (GitHub builds; Steam updates its own builds).
+/// Only ever tells you: installing is always your click.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdatesCfg {
+    /// Ask GitHub for a newer version at start and every 6 hours.
+    pub check: bool,
+    /// Also offer test (pre-release) builds.
+    pub prereleases: bool,
+    /// A version the user chose to skip (its tag).
+    pub skipped: String,
+}
+
+impl Default for UpdatesCfg {
+    fn default() -> Self {
+        Self {
+            check: true,
+            // On while RSPlayspace is in beta: every release so far is a
+            // pre-release, so with this off nobody would hear of one.
+            // Turn the default off with the first stable release.
+            prereleases: true,
+            skipped: String::new(),
+        }
+    }
+}
+
 /// SteamVR's zero poses (row-major 3x4), standing and seated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -264,6 +292,7 @@ mod tests {
             },
         });
         s.floor.last_fix = Some(0.03);
+        s.updates.skipped = "v0.1.0-beta.2".into();
         let text = toml::to_string_pretty(&s).unwrap();
         assert_eq!(toml::from_str::<Settings>(&text).unwrap(), s);
     }
@@ -274,6 +303,7 @@ mod tests {
         assert!(!s.grab.left && s.grab.right);
         assert_eq!(s.turn.snap_deg, 45.0);
         assert_eq!(s.recenter.quiet_ms, 1500);
+        assert!(s.updates.check && s.updates.prereleases);
     }
 
     #[test]

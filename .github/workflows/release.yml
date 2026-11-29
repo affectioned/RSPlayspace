@@ -48,10 +48,15 @@ jobs:
       - name: Build
         shell: bash
         # The full tag (with -beta.N) and commit are stamped into the exe:
-        # shown in the dashboard footer, `--version` and the log.
+        # shown in the dashboard footer and About, `--version` and the log,
+        # and what the in-app update check compares against.
         run: |
           export RSP_VERSION="${GITHUB_REF_NAME#v}"
           export RSP_COMMIT="${GITHUB_SHA::7}"
+          # This version's notes, shown in About as "What's new".
+          if [ -f "docs/releases/${GITHUB_REF_NAME}.md" ]; then
+            export RSP_NOTES="$(cat "docs/releases/${GITHUB_REF_NAME}.md")"
+          fi
           cargo build --release --locked -p rsp-app
 
       - name: Package
@@ -63,7 +68,11 @@ jobs:
           cd dist
           7z a -tzip "$name.zip" "$name" > /dev/null
           sha256sum "$name.zip" > "$name.zip.sha256"
+          # The bare exe + checksum: what the in-app updater downloads.
+          cp "$name/rsplayspace.exe" "$name.exe"
+          sha256sum "$name.exe" > "$name.exe.sha256"
           echo "ASSET=dist/$name.zip" >> "$GITHUB_ENV"
+          echo "EXE=dist/$name.exe" >> "$GITHUB_ENV"
 
       - name: Publish
         shell: bash
@@ -80,7 +89,7 @@ jobs:
           else
             notes_arg=(--generate-notes)
           fi
-          gh release create "$GITHUB_REF_NAME" "$ASSET" "$ASSET.sha256" \
+          gh release create "$GITHUB_REF_NAME" "$ASSET" "$ASSET.sha256" "$EXE" "$EXE.sha256" \
             --title "RSPlayspace $GITHUB_REF_NAME" "${notes_arg[@]}" $pre
 
   steam:
@@ -101,6 +110,9 @@ jobs:
         run: |
           export RSP_VERSION="${GITHUB_REF_NAME#v}"
           export RSP_COMMIT="${GITHUB_SHA::7}"
+          if [ -f "docs/releases/${GITHUB_REF_NAME}.md" ]; then
+            export RSP_NOTES="$(cat "docs/releases/${GITHUB_REF_NAME}.md")"
+          fi
           cargo build --release --locked -p rsp-app --features steam
       - name: Stage depot
         shell: bash

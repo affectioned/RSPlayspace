@@ -3,6 +3,8 @@
 //! - no flags: run with SteamVR (it's an overlay app; SteamVR starts it).
 //! - `--screenshot <dir>`: render every dashboard tab to 1920 × 1080 PNGs
 //!   (store pictures, UI checks), no headset.
+//! - `--after-update <pid>`: started by the updater; waits for the old
+//!   copy (`pid`) to exit first.
 
 // A GUI app: never opens a console window.
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -10,37 +12,32 @@
 mod gpu;
 mod steady;
 mod ui;
+mod update;
 mod vr;
 
 use anyhow::{Context, Result};
 use rsp_core::settings::Settings;
 use std::path::{Path, PathBuf};
 
-/// The release tag's version (with any `-beta.N`), stamped by the release
-/// workflow; a local build shows the Cargo version.
-pub const VERSION: &str = match option_env!("RSP_VERSION") {
-    Some(v) => v,
-    None => env!("CARGO_PKG_VERSION"),
-};
-
-/// The commit a release was built from (empty for local builds).
-pub const COMMIT: &str = match option_env!("RSP_COMMIT") {
-    Some(c) => c,
-    None => "",
-};
-
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Restarted by the updater: let the old copy exit first. It holds the
+    // single-instance lock and the log file, and two copies would fight
+    // over the playspace.
+    let after_update = update::after_update_pid(&args);
+    if let Some(pid) = after_update {
+        update::wait_for_previous(pid);
+    }
     init_logging();
     let r = match args.first().map(String::as_str) {
         Some("--screenshot") => screenshots(Path::new(
             args.get(1).map(String::as_str).unwrap_or("screenshots"),
         )),
         Some("--version") => {
-            println!("rsplayspace {VERSION} {COMMIT}");
+            println!("{}", update::version_line());
             Ok(())
         }
-        _ => run_vr(),
+        _ => run_vr(after_update.is_some()),
     };
     if let Err(e) = r {
         tracing::error!("{e:#}");
@@ -48,18 +45,32 @@ fn main() {
     }
 }
 
-fn run_vr() -> Result<()> {
-    let Some(_one) = single_instance() else {
-        tracing::info!("already running");
-        return Ok(());
+fn run_vr(after_update: bool) -> Result<()> {
+    // After an update the old copy may still be letting go of the lock
+    // (it waited up to 15 s already): keep trying a little longer.
+    let mut tries = if after_update { 40 } else { 1 };
+    let _one = loop {
+        match single_instance() {
+            Some(h) => break h,
+            None if tries > 1 => {
+                tries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            None => {
+                tracing::info!("already running");
+                return Ok(());
+            }
+        }
     };
+    // The exe an update replaced (it couldn't be deleted while running).
+    update::cleanup_after_update();
     let path = Settings::path();
     let first_run = !path.exists();
     let mut s = Settings::load(&path);
     tracing::info!(
-        "RSPlayspace {} {} starting; settings {}",
-        VERSION,
-        COMMIT,
+        "{} starting{}; settings {}",
+        update::version_line(),
+        if after_update { " after an update" } else { "" },
         path.display()
     );
     // Switching from OpenVR Advanced Settings: bring its settings over once.
@@ -178,15 +189,39 @@ fn screenshots(dir: &Path) -> Result<()> {
         pos: [-0.3, 0.05, 1.2],
         yaw: 0.26,
     };
+    // About as a GitHub build: up to date, and (second picture) with a
+    // test build found and downloading, to check the install layout.
+    let up_to_date = update::State {
+        mode: update::Mode::Github,
+        status: update::Status::UpToDate,
+        install: update::Install::Idle,
+    };
+    let found = update::State {
+        status: update::Status::Available(update::Release {
+            tag: "v0.1.0-beta.2".into(),
+            url: format!("{}/tag/v0.1.0-beta.2", update::RELEASES_URL),
+            prerelease: true,
+            notes: "## What's new\n- In-app updates".into(),
+            exe_url: Some(String::new()),
+            sha_url: Some(String::new()),
+        }),
+        install: update::Install::Downloading {
+            done: 2_400_000,
+            total: Some(6_100_000),
+        },
+        ..up_to_date.clone()
+    };
     let tabs = [
-        (ui::Tab::Move, "dashboard-move"),
-        (ui::Tab::Turn, "dashboard-turn"),
-        (ui::Tab::Floor, "dashboard-floor"),
-        (ui::Tab::AutoTurn, "dashboard-autoturn"),
-        (ui::Tab::Profiles, "dashboard-profiles"),
+        (ui::Tab::Move, "dashboard-move", &up_to_date),
+        (ui::Tab::Turn, "dashboard-turn", &up_to_date),
+        (ui::Tab::Floor, "dashboard-floor", &up_to_date),
+        (ui::Tab::AutoTurn, "dashboard-autoturn", &up_to_date),
+        (ui::Tab::Profiles, "dashboard-profiles", &up_to_date),
+        (ui::Tab::About, "dashboard-about", &up_to_date),
+        (ui::Tab::About, "dashboard-about-update", &found),
     ];
     let mut written: Vec<PathBuf> = Vec::new();
-    for (tab, name) in tabs {
+    for (tab, name, update) in tabs {
         // 1920 × 1080 (store size) with the dashboard's layout: the same
         // 1067 × 600 points as in VR, drawn at 1.8 px per point.
         let mut panel = gpu::Panel::new(&g, [1920, 1080], 1.8, false)?;
@@ -199,7 +234,7 @@ fn screenshots(dir: &Path) -> Result<()> {
             self_recentering: false,
             wireless: false,
             preview_only: false,
-            version: VERSION,
+            update,
             ovras_settings: true,
             ovras_autolaunch: Some(false),
         };

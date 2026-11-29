@@ -3,6 +3,7 @@
 
 use crate::gpu::{Gpu, Panel};
 use crate::ui::{Action, Page, View};
+use crate::update::{self, Updater};
 use anyhow::{Context, Result};
 use glam::Affine3A;
 use rsp_core::engine::{Engine, Frame, Pad, Runtime};
@@ -244,6 +245,11 @@ pub fn run(settings_path: &Path, mut s: Settings, note: Option<String>) -> Resul
     let mut grab_diag = (0, false, false, false, false, false);
     // Laser wobble must not turn clicks into drags.
     let mut steady = crate::steady::Steady::default();
+    // Update checks run on their own thread; the loop only looks at what
+    // they found, a few times a second.
+    let mut updater = Updater::new(update::Mode::of_this_build());
+    let mut updater_at = Instant::now();
+    let mut restart = false;
 
     loop {
         if !icon_ok && icon_tries < 30 && icon_at <= Instant::now() {
@@ -326,6 +332,10 @@ pub fn run(settings_path: &Path, mut s: Settings, note: Option<String>) -> Resul
         if (engine.offset, engine.status.clone()) != before {
             dirty_ui = true;
         }
+        if updater_at.elapsed() >= Duration::from_millis(250) {
+            updater_at = Instant::now();
+            dirty_ui |= updater.tick(&s.updates);
+        }
 
         // ── Dashboard tab: input, then draw if anything changed.
         for e in overlay.mouse_events(dash, pts.y) {
@@ -357,7 +367,7 @@ pub fn run(settings_path: &Path, mut s: Settings, note: Option<String>) -> Resul
                 headset: &identity,
                 self_recentering: frame.self_recentering,
                 wireless: frame.wireless,
-                version: crate::VERSION,
+                update: &updater.state,
                 ovras_settings,
                 ovras_autolaunch,
             };
@@ -391,6 +401,20 @@ pub fn run(settings_path: &Path, mut s: Settings, note: Option<String>) -> Resul
                                 format!("Imported again ({} new saved offsets)", r.profiles);
                         }
                     }
+                    Action::CheckUpdates => updater.check_now(),
+                    Action::InstallUpdate => updater.install(&s.updates),
+                    // The new copy waits for this one to exit (see main).
+                    Action::RestartForUpdate => match update::spawn_updated() {
+                        Ok(()) => restart = true,
+                        Err(e) => warn!("restarting on the new version: {e:#}"),
+                    },
+                    Action::OpenReleasePage(url) => {
+                        if !update::open_release_page(&url) {
+                            warn!("not a release page: {url}");
+                        }
+                    }
+                    Action::ReportProblem => update::open_issues(),
+                    Action::OpenLogs => update::open_logs_folder(),
                     act => handle(act, &mut engine, &steam, &mut s),
                 }
             }
@@ -409,6 +433,10 @@ pub fn run(settings_path: &Path, mut s: Settings, note: Option<String>) -> Resul
                 saved = s.clone();
                 save_at = None;
             }
+        }
+        if restart {
+            info!("restarting on the new version");
+            break;
         }
     }
 
@@ -451,7 +479,15 @@ fn handle(act: Action, engine: &mut Engine, steam: &Steam, s: &mut Settings) {
             }
         }
         // Handled in the loop (they need OpenVR / the settings file).
-        Action::ImportOvras | Action::StopOvrasAutolaunch | Action::OpenBindings => {}
+        Action::ImportOvras
+        | Action::StopOvrasAutolaunch
+        | Action::OpenBindings
+        | Action::CheckUpdates
+        | Action::InstallUpdate
+        | Action::RestartForUpdate
+        | Action::OpenReleasePage(_)
+        | Action::ReportProblem
+        | Action::OpenLogs => {}
     }
 }
 
