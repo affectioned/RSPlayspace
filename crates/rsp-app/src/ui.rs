@@ -1352,8 +1352,8 @@ mod tests {
                 url: format!("{}/tag/v9.9.9", update::RELEASES_URL),
                 prerelease: true,
                 notes: "## New\n- a thing\n![shot](https://example/x.png)".into(),
-                exe_url: Some("https://github.com/affectioned/RSPlayspace/releases/download/v9.9.9/x.exe".into()),
-                sha_url: Some("https://github.com/affectioned/RSPlayspace/releases/download/v9.9.9/x.exe.sha256".into()),
+                exe_url: Some("https://github.com/rsvr-apps/RSPlayspace/releases/download/v9.9.9/x.exe".into()),
+                sha_url: Some("https://github.com/rsvr-apps/RSPlayspace/releases/download/v9.9.9/x.exe.sha256".into()),
             };
             r.update = update::State {
                 mode: Mode::Github,

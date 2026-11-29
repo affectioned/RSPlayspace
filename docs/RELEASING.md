@@ -17,7 +17,7 @@
    **Visual changes get screenshots**: render them (`rsplayspace --screenshot
    <dir>`, see `docs/store`), commit them (refresh `docs/store/` or add
    `docs/releases/<tag>/`), and link them pinned to the tag:
-   `![Caption](https://raw.githubusercontent.com/affectioned/RSPlayspace/<tag>/docs/store/<file>.png)`.
+   `![Caption](https://raw.githubusercontent.com/rsvr-apps/RSPlayspace/<tag>/docs/store/<file>.png)`.
    (While the repository is private, those images only show for people
    with access to it.)
 3. Tag and push. **Pushing the tag publishes the release straight away.**
@@ -45,7 +45,7 @@
 - GitHub release builds only. Local builds (no `RSP_VERSION`) and the
   Steam build never check.
 - At start and every 6 hours, a background thread asks
-  `api.github.com/repos/affectioned/RSPlayspace/releases` (one anonymous
+  `api.github.com/repos/rsvr-apps/RSPlayspace/releases` (one anonymous
   GET, generic User-Agent, nothing about the user is sent). The VR loop
   never waits for it.
 - If a newer version exists and **Install updates automatically** is on
@@ -70,7 +70,7 @@
   off for a stable one, so testers stay on test builds and the first
   stable release moves everyone else to stable by itself. Release
   pages outside this repository's releases are ignored, and so are
-  downloads outside `github.com/affectioned/RSPlayspace/releases/download/`.
+  downloads outside `github.com/rsvr-apps/RSPlayspace/releases/download/`.
 - Installing (automatic or **Install update**) downloads the
   `.exe.sha256` first, then the exe,
   checks the hash and the `MZ` header, renames the running exe to

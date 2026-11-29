@@ -6,7 +6,7 @@ app from the RSOverlay family, written in Rust.
 > Public beta. Steam release planned. Tested on a Steam Frame (with its
 > own and Index controllers); other headsets are covered by simulated
 > tests and should work. Reports welcome:
-> [issues](https://github.com/affectioned/RSPlayspace/issues).
+> [issues](https://github.com/rsvr-apps/RSPlayspace/issues).
 
 ![Move: grab the world, nudge the offset, choose what a recenter does](docs/store/dashboard-move.png)
 
@@ -86,7 +86,7 @@ Settings issues this design learns from.
 - No telemetry. The only network use is the update check, and exactly
   this goes online:
   - one anonymous HTTPS GET to
-    `api.github.com/repos/affectioned/RSPlayspace/releases` at start and
+    `api.github.com/repos/rsvr-apps/RSPlayspace/releases` at start and
     every 6 hours, to see which version is newest. It carries a generic
     `RSPlayspace` User-Agent and nothing about you, your PC or your
     playspace
