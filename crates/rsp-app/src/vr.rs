@@ -172,7 +172,13 @@ fn wireless(identity: &str) -> bool {
     .any(|w| identity.contains(w))
 }
 
-pub fn run(settings_path: &Path, mut s: Settings, note: Option<String>) -> Result<()> {
+/// `updated`: this run is the first of a new version (said once).
+pub fn run(
+    settings_path: &Path,
+    mut s: Settings,
+    note: Option<String>,
+    updated: Option<String>,
+) -> Result<()> {
     let vr = OpenVr::init().context("starting OpenVR")?;
     let system = vr.system().context("IVRSystem")?;
     let overlay = vr.overlay().context("IVROverlay")?;
@@ -246,8 +252,12 @@ pub fn run(settings_path: &Path, mut s: Settings, note: Option<String>) -> Resul
     // Laser wobble must not turn clicks into drags.
     let mut steady = crate::steady::Steady::default();
     // Update checks run on their own thread; the loop only looks at what
-    // they found, a few times a second.
+    // they found, a few times a second. A newer version is installed in
+    // the background (unless turned off) but never restarts us: that
+    // would drop the offset for a moment. It starts next time, or on
+    // Restart now.
     let mut updater = Updater::new(update::Mode::of_this_build());
+    updater.state.updated = updated;
     let mut updater_at = Instant::now();
     let mut restart = false;
 

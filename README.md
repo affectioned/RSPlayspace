@@ -46,9 +46,10 @@ renders with demo values; see [docs/store](docs/store/README.md).</sub>
   (it reads OVRAS's settings file, never changes it). If OVRAS still starts
   with SteamVR, RSPlayspace says so and can switch that off, so the two
   don't fight over the playspace
-- **Updates in the app:** About tells you when a new version is out and
-  installs it when you press Install (download, SHA-256 check, restart).
-  Never by itself
+- **Updates by themselves:** a new version is downloaded, SHA-256 checked
+  and installed in the background, and starts the next time SteamVR starts
+  RSPlayspace (or right away with About › *Restart now*). It never restarts
+  mid-session. Turn automatic installs off in About and it only tells you
 
 Everything is in RSPlayspace's tab in the SteamVR dashboard.
 
@@ -89,14 +90,20 @@ Settings issues this design learns from.
     every 6 hours, to see which version is newest. It carries a generic
     `RSPlayspace` User-Agent and nothing about you, your PC or your
     playspace
-  - a download from this repository's GitHub releases, only when you
-    press **Install update** (the exe and its `.sha256`; the exe is
-    checked against it before it replaces the old one)
+  - when that finds a newer version, a download of the new
+    `rsplayspace.exe` and its `.sha256` from this repository's GitHub
+    releases (nowhere else), also anonymous. The exe is checked against
+    the SHA-256 before it replaces the old one, and the new version is
+    applied the next time RSPlayspace starts. Nothing is sent but the
+    requests themselves
   - **Report a problem** and **Release page** open your browser; nothing
     is sent until you submit the issue yourself
 
-  Turn the check off in About › *Check at start and every 6 hours*.
-  Local builds and the Steam build never check
+  Turn automatic installs off in About › *Install updates automatically*
+  (you're then only told, and install with a click), or turn the check off
+  altogether with *Check at start and every 6 hours*. *Include test builds*
+  starts on if you run a test build and off on a stable one. Local builds
+  and the Steam build never check
 - Settings and the log stay in `%APPDATA%\RSPlayspace`
 - Never asks for administrator rights
 - `unsafe` only at FFI boundaries; OpenVR vtable slots are pinned by

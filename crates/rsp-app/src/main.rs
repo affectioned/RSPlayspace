@@ -73,6 +73,8 @@ fn run_vr(after_update: bool) -> Result<()> {
         if after_update { " after an update" } else { "" },
         path.display()
     );
+    let before = s.clone();
+    let updated = start_updates(&mut s.updates);
     // Switching from OpenVR Advanced Settings: bring its settings over once.
     let mut note = None;
     if first_run {
@@ -81,12 +83,33 @@ fn run_vr(after_update: bool) -> Result<()> {
                 "Brought over your OpenVR Advanced Settings ({} saved offsets)",
                 r.profiles
             ));
-            if let Err(e) = s.save(&path) {
-                tracing::warn!("saving imported settings: {e:#}");
-            }
         }
     }
-    vr::run(&path, s, note)
+    if s != before {
+        if let Err(e) = s.save(&path) {
+            tracing::warn!("saving settings: {e:#}");
+        }
+    }
+    vr::run(&path, s, note, updated)
+}
+
+/// At start: bring older update settings to the plug & play defaults
+/// once (test builds following this build's channel), and note which
+/// version runs. Returns this version when it's the first run of it
+/// (an update just happened). Local builds never say "Updated".
+fn start_updates(u: &mut rsp_core::settings::UpdatesCfg) -> Option<String> {
+    if u.migrate(update::is_prerelease_build()) {
+        tracing::info!(
+            "update settings brought up to date: checks on, automatic installs on, test builds {}",
+            if u.prereleases { "on" } else { "off" }
+        );
+    }
+    if update::is_dev_build() {
+        return None;
+    }
+    let v = u.note_version(update::CURRENT)?;
+    tracing::info!("first start of {v}");
+    Some(v)
 }
 
 /// Import OpenVR Advanced Settings' settings into `s`, if it has any.
@@ -162,6 +185,8 @@ fn screenshots(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     let g = gpu::Gpu::new()?;
     let mut s = Settings::default();
+    // A beta build's settings after its first start.
+    s.updates.migrate(true);
     s.offsets.profiles.push(rsp_core::settings::Profile {
         name: "Desk".into(),
         offset: Offset {
@@ -189,19 +214,21 @@ fn screenshots(dir: &Path) -> Result<()> {
         pos: [-0.3, 0.05, 1.2],
         yaw: 0.26,
     };
-    // About as a GitHub build: up to date, and (second picture) with a
-    // test build found and downloading, to check the install layout.
+    // About as a GitHub build: up to date, a test build found and
+    // downloading in the background, then installed and waiting for the
+    // next start (with Restart now), and the first start after an update.
     let up_to_date = update::State {
         mode: update::Mode::Github,
         status: update::Status::UpToDate,
         install: update::Install::Idle,
+        updated: None,
     };
     let found = update::State {
         status: update::Status::Available(update::Release {
-            tag: "v0.1.0-beta.2".into(),
-            url: format!("{}/tag/v0.1.0-beta.2", update::RELEASES_URL),
+            tag: "v0.1.0-beta.4".into(),
+            url: format!("{}/tag/v0.1.0-beta.4", update::RELEASES_URL),
             prerelease: true,
-            notes: "## What's new\n- In-app updates".into(),
+            notes: "## What's new\n- Updates install by themselves".into(),
             exe_url: Some(String::new()),
             sha_url: Some(String::new()),
         }),
@@ -209,6 +236,14 @@ fn screenshots(dir: &Path) -> Result<()> {
             done: 2_400_000,
             total: Some(6_100_000),
         },
+        ..up_to_date.clone()
+    };
+    let installed = update::State {
+        install: update::Install::Ready("v0.1.0-beta.4".into()),
+        ..found.clone()
+    };
+    let updated = update::State {
+        updated: Some("0.1.0-beta.4".into()),
         ..up_to_date.clone()
     };
     let tabs = [
@@ -219,6 +254,8 @@ fn screenshots(dir: &Path) -> Result<()> {
         (ui::Tab::Profiles, "dashboard-profiles", &up_to_date),
         (ui::Tab::About, "dashboard-about", &up_to_date),
         (ui::Tab::About, "dashboard-about-update", &found),
+        (ui::Tab::About, "dashboard-about-installed", &installed),
+        (ui::Tab::About, "dashboard-about-updated", &updated),
     ];
     let mut written: Vec<PathBuf> = Vec::new();
     for (tab, name, update) in tabs {

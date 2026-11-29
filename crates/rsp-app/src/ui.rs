@@ -330,6 +330,8 @@ pub enum Action {
 pub struct Page {
     pub tab: Tab,
     profile_name: String,
+    /// About was opened this run (the footer's "Updated to" then goes).
+    seen_about: bool,
 }
 
 /// What the page shows besides settings.
@@ -393,8 +395,14 @@ impl Page {
                             .color(FG_FAINT)
                             .size(SIZE_CAPTION),
                     );
-                    // A newer version: say so on every tab; a click goes to About.
-                    if let Some(text) = update_notice(v.update, &s.updates) {
+                    // A newer version (or one just installed, or this run
+                    // being the first of a new one): say so on every tab;
+                    // a click goes to About.
+                    let text = update_notice(v.update, &s.updates).or_else(|| {
+                        let v = v.update.updated.as_ref().filter(|_| !self.seen_about)?;
+                        Some(format!("Updated to v{v}: see what's new"))
+                    });
+                    if let Some(text) = text {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let b = egui::Button::new(
                                 RichText::new(text).color(ACCENT).size(SIZE_BODY),
@@ -419,7 +427,7 @@ impl Page {
                 bottom: 16.0,
             }))
             .show(ctx, |ui| {
-                let dot = v.update.offered(&s.updates).is_some();
+                let dot = v.update.offered(&s.updates).is_some() || v.update.installed().is_some();
                 self.nav_rail(ui, dot)
             });
         egui::TopBottomPanel::top("header")
@@ -439,6 +447,7 @@ impl Page {
                 bottom: 12.0,
             }))
             .show(ctx, |ui| {
+                self.seen_about |= self.tab == Tab::About;
                 // Keep the page inside its panel (it scrolls under the
                 // header and footer, never over them).
                 ui.set_clip_rect(ui.max_rect());
@@ -850,13 +859,19 @@ fn autoturn_page(ui: &mut egui::Ui, s: &mut Settings, v: &View) {
 
 /// The footer's line when a newer version is waiting.
 fn update_notice(u: &update::State, prefs: &rsp_core::settings::UpdatesCfg) -> Option<String> {
+    if let Some(tag) = u.installed() {
+        return Some(installed_text(tag));
+    }
     let r = u.offered(prefs)?;
     Some(match &u.install {
-        Install::Ready(tag) => format!("{tag} installed: restart RSPlayspace to finish"),
         Install::Downloading { .. } | Install::Installing => format!("Installing {}…", r.tag),
         _ if r.prerelease => format!("Test build {} available", r.tag),
         _ => format!("RSPlayspace {} available", r.tag),
     })
+}
+
+fn installed_text(tag: &str) -> String {
+    format!("{tag} is installed: it starts next time SteamVR starts RSPlayspace")
 }
 
 fn about_page(ui: &mut egui::Ui, s: &mut Settings, v: &View, out: &mut Vec<Action>) {
@@ -914,7 +929,16 @@ fn updates_card(ui: &mut egui::Ui, s: &mut Settings, u: &update::State, out: &mu
         }
         Mode::Github => {}
     }
+    if let Some(v) = &u.updated {
+        let r = ui.label(
+            RichText::new(format!("Updated to v{v}"))
+                .font(medium(SIZE_BODY + 1.0))
+                .color(ACCENT),
+        );
+        track(ui, "Updated note", r);
+    }
     match (u.offered(&s.updates).cloned(), &u.status) {
+        _ if u.installed().is_some() => installed_ui(ui, u.installed().unwrap_or_default(), out),
         (Some(r), _) => available_ui(ui, s, u, &r, out),
         (None, update::Status::Checking) => {
             ui.label(body_muted("Checking…"));
@@ -940,15 +964,39 @@ fn updates_card(ui: &mut egui::Ui, s: &mut Settings, u: &update::State, out: &mu
     let r = ui.checkbox(&mut s.updates.check, "Check at start and every 6 hours");
     track(ui, "Check automatically", r);
     let r = ui
+        .checkbox(&mut s.updates.auto_install, "Install updates automatically")
+        .on_hover_text("Downloads a newer version in the background, checks its SHA-256 and installs it. It starts the next time SteamVR starts RSPlayspace; it never restarts by itself.");
+    track(ui, "Install automatically", r);
+    let r = ui
         .checkbox(&mut s.updates.prereleases, "Include test builds")
         .on_hover_text(
-            "Pre-release builds for testers. During the beta, every RSPlayspace release is one.",
+            "Pre-release builds for testers. On by default when the build you run is one.",
         );
     track(ui, "Include test builds", r);
     note(
         ui,
-        "Only asks GitHub which version is newest. Nothing installs until you press Install.",
+        if s.updates.auto_install {
+            "Asks GitHub which version is newest, then downloads it from GitHub, checks it and installs it for the next start."
+        } else {
+            "Only asks GitHub which version is newest. Nothing installs until you press Install."
+        },
     );
+}
+
+/// Installed this run: it starts with the next start, or now on request.
+fn installed_ui(ui: &mut egui::Ui, tag: &str, out: &mut Vec<Action>) {
+    let r = ui.label(
+        RichText::new(installed_text(tag))
+            .font(medium(SIZE_BODY + 1.0))
+            .color(ACCENT),
+    );
+    track(ui, "Installed note", r);
+    let r = ui.button("Restart now").on_hover_text(
+        "Downloaded from GitHub and checked (SHA-256). Closes RSPlayspace and starts the new version; your settings and offset are kept, the offset drops for a moment.",
+    );
+    if track(ui, "Restart", r).clicked() {
+        out.push(Action::RestartForUpdate);
+    }
 }
 
 /// A newer version: its notes, then Install (with progress) or its page.
@@ -993,15 +1041,14 @@ fn available_ui(
         Install::Installing => {
             ui.add(egui::ProgressBar::new(1.0).text("Checking and installing…"));
         }
-        Install::Ready(tag) => {
-            ui.label(body_muted(&format!("{tag} is installed and checked.")));
-            let r = ui.button("Restart RSPlayspace").on_hover_text(
-                "Closes RSPlayspace and starts the new version. Your settings and offset are kept.",
-            );
-            if track(ui, "Restart", r).clicked() {
-                out.push(Action::RestartForUpdate);
-            }
-            note(ui, "Or it switches the next time SteamVR starts it.");
+        // Shown by installed_ui instead.
+        Install::Ready(_) => {}
+        // Quietly: automatic installs try again at the next check.
+        Install::Failed(e) if s.updates.auto_install => {
+            ui.label(body_muted(&format!(
+                "Couldn't install it yet ({e}). Nothing was changed; RSPlayspace tries again at the next check."
+            )));
+            update_buttons(ui, s, r, true, out);
         }
         Install::Failed(e) => {
             ui.label(
@@ -1175,10 +1222,13 @@ mod tests {
             fn new() -> Rig {
                 let ctx = egui::Context::default();
                 install_style(&ctx);
+                // Settings as a beta build's first start leaves them.
+                let mut s = Settings::default();
+                s.updates.migrate(true);
                 let mut r = Rig {
                     ctx,
                     page: Page::default(),
-                    s: Settings::default(),
+                    s,
                     status: Status::default(),
                     update: update::State::default(),
                     ovras_autolaunch: Some(true),
@@ -1309,6 +1359,7 @@ mod tests {
                 mode: Mode::Github,
                 status: update::Status::Available(rel.clone()),
                 install: Install::Idle,
+                updated: None,
             };
             r.frame(vec![]);
             rel
@@ -1345,10 +1396,13 @@ mod tests {
             );
             assert!(
                 r.s.updates.prereleases,
-                "test builds are on during the beta"
+                "a beta build follows the test-build channel"
             );
             r.click("Include test builds");
             assert!(!r.s.updates.prereleases);
+            assert!(r.s.updates.auto_install, "plug & play by default");
+            r.click("Install automatically");
+            assert!(!r.s.updates.auto_install);
             r.click("Check automatically");
             assert!(!r.s.updates.check);
         }
@@ -1372,6 +1426,76 @@ mod tests {
             r.update.install = Install::Ready("v9.9.9".into());
             r.frame(vec![]);
             assert_eq!(r.click("Restart"), vec![Action::RestartForUpdate]);
+        }
+
+        #[test]
+        fn installed_by_itself_says_when_it_starts_and_restart_now_works() {
+            let mut r = Rig::new();
+            found(&mut r);
+            // The background install finished: no click was needed.
+            r.update.install = Install::Ready("v9.9.9".into());
+            r.frame(vec![]);
+            assert_eq!(
+                update_notice(&r.update, &r.s.updates).as_deref(),
+                Some("v9.9.9 is installed: it starts next time SteamVR starts RSPlayspace")
+            );
+            // From any tab the footer leads to About, which says the same
+            // and offers Restart now (the app never restarts by itself).
+            r.click("Floor");
+            r.click("Update notice");
+            assert_eq!(r.page.tab, Tab::About);
+            r.frame(vec![]);
+            assert!(hit_rect(&r.ctx, "Installed note").is_some());
+            assert!(hit_rect(&r.ctx, "Install update").is_none());
+            assert_eq!(r.click("Restart"), vec![Action::RestartForUpdate]);
+            // A later check (status back to Checking) still shows it.
+            r.update.status = update::Status::Checking;
+            forget(&mut r, "Restart");
+            r.frame(vec![]);
+            r.frame(vec![]);
+            assert!(hit_rect(&r.ctx, "Restart").is_some());
+            assert!(update_notice(&r.update, &r.s.updates).is_some());
+        }
+
+        #[test]
+        fn a_failed_automatic_install_is_shown_quietly_with_try_again() {
+            let mut r = Rig::new();
+            r.click("About");
+            found(&mut r);
+            r.update.install = Install::Failed("download is damaged (checksum mismatch)".into());
+            forget(&mut r, "Install update");
+            r.frame(vec![]);
+            r.frame(vec![]);
+            // The footer just says it's available (no alarm), and the
+            // card keeps a manual Try again.
+            assert_eq!(
+                update_notice(&r.update, &r.s.updates).as_deref(),
+                Some("Test build v9.9.9 available")
+            );
+            assert_eq!(r.click("Install update"), vec![Action::InstallUpdate]);
+        }
+
+        #[test]
+        fn updated_to_is_said_once_then_goes() {
+            let mut r = Rig::new();
+            r.update = update::State {
+                mode: Mode::Github,
+                status: update::Status::UpToDate,
+                install: Install::Idle,
+                updated: Some("0.1.0-beta.4".into()),
+            };
+            r.frame(vec![]);
+            assert!(hit_rect(&r.ctx, "Update notice").is_some());
+            r.click("Update notice");
+            assert_eq!(r.page.tab, Tab::About);
+            r.frame(vec![]);
+            assert!(hit_rect(&r.ctx, "Updated note").is_some());
+            // Seen: the footer stops saying it (About still does this run).
+            r.click("Move");
+            forget(&mut r, "Update notice");
+            r.frame(vec![]);
+            r.frame(vec![]);
+            assert!(hit_rect(&r.ctx, "Update notice").is_none());
         }
 
         #[test]

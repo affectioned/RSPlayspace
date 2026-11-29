@@ -4,7 +4,7 @@
 |---|---|---|
 | Built by | `.github/workflows/release.yml`, job `github` | same workflow, job `steam` (off for now) |
 | Cargo features | default | `--features steam` |
-| Updates | In the app: About › Updates (see below). | Steam updates it; the in-app updater is off. |
+| Updates | Automatic, in the app: About › Updates (see below). | Steam updates it; the in-app updater is off. |
 | Testers | Pre-releases (`v0.1.0-beta.1`) | A Steam beta branch (default `testers`) |
 
 ## Cutting a GitHub release
@@ -40,7 +40,7 @@
    `RSPlayspace-<tag>-windows-x64.exe` + `.exe.sha256` that the in-app
    updater downloads. Each has a SHA-256 file.
 
-## How the update notice works
+## How in-app updates work
 
 - GitHub release builds only. Local builds (no `RSP_VERSION`) and the
   Steam build never check.
@@ -48,26 +48,46 @@
   `api.github.com/repos/affectioned/RSPlayspace/releases` (one anonymous
   GET, generic User-Agent, nothing about the user is sent). The VR loop
   never waits for it.
-- If a newer version exists, the footer says so on every tab (a dot marks
-  About) and About › Updates offers **Install update**, **Release page**,
-  **Skip this version** and **Check now**.
+- If a newer version exists and **Install updates automatically** is on
+  (the default), the background thread downloads, checks and installs it
+  straight away, no click. The footer then says "vX is installed: it starts
+  next time SteamVR starts RSPlayspace" on every tab (a dot marks About)
+  and About offers **Restart now**. RSPlayspace never restarts by itself
+  mid-session: that would drop the playspace offset for a moment. A failed
+  download, check or swap changes nothing, is shown quietly in About (with
+  **Try again**) and is retried at the next check. A skipped version is
+  never installed.
+- With automatic installs off, the footer says a version is available and
+  About offers **Install update**, **Release page**, **Skip this version**
+  and **Check now**, as before.
+- The first start of a new version says "Updated to vX" once (in the footer
+  until About is opened, and in About for that run), from
+  `[updates] last_version`.
 - Versions compare like semver with the full tag, so `0.1.0-beta.2` is
   offered to `0.1.0-beta.1`. Drafts are ignored. Pre-releases are offered
-  only with **Include test builds**, which is on by default during the
-  beta (every release so far is a pre-release); turn that default off in
-  `crates/rsp-core/src/settings.rs` with the first stable release. Release
+  only with **Include test builds**, which follows the running build's
+  channel: on by default for a pre-release build (its version has a `-`),
+  off for a stable one, so testers stay on test builds and the first
+  stable release moves everyone else to stable by itself. Release
   pages outside this repository's releases are ignored, and so are
   downloads outside `github.com/affectioned/RSPlayspace/releases/download/`.
-- **Install update** downloads the `.exe.sha256` first, then the exe,
+- Installing (automatic or **Install update**) downloads the
+  `.exe.sha256` first, then the exe,
   checks the hash and the `MZ` header, renames the running exe to
   `rsplayspace.old.exe` and writes the new one in its place (put back on
-  any failure). **Restart RSPlayspace** starts the new exe with
+  any failure). **Restart now** starts the new exe with
   `--after-update <pid>` and quits; the new copy waits for the old one to
   exit (it holds the single-instance lock), registers with SteamVR as
   usual and deletes `rsplayspace.old.exe`. Without the restart, the new
   version starts the next time SteamVR starts it.
 - Releases from before v0.1.0-beta.2 have no bare exe: they're offered
-  through their release page only.
+  through their release page only (never installed automatically).
+- Settings migration: `[updates] revision` (`UPDATES_REVISION` in
+  `crates/rsp-core/src/settings.rs`). At start, settings below it (old
+  files, and fresh ones) get checks on, automatic installs on and test
+  builds following the build's channel, once; the revision is stored, so a
+  user's later change sticks. To push a new update default to existing
+  users, bump the revision and add a step to `UpdatesCfg::migrate`.
 
 ## What testers do
 

@@ -167,29 +167,73 @@ pub struct FloorCfg {
     pub original: Option<crate::space::M34>,
 }
 
-/// The update notice (GitHub builds; Steam updates its own builds).
-/// Only ever tells you: installing is always your click.
+/// Where [`UpdatesCfg::migrate`] brings older settings. Bump it (and add
+/// a step there) when update defaults must reach existing users.
+pub const UPDATES_REVISION: u32 = 1;
+
+/// Updates (GitHub builds; Steam updates its own builds). Plug & play by
+/// default: a newer version is downloaded, checked and installed in the
+/// background and starts the next time SteamVR starts RSPlayspace.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdatesCfg {
     /// Ask GitHub for a newer version at start and every 6 hours.
     pub check: bool,
-    /// Also offer test (pre-release) builds.
+    /// Install a newer version found by the check without a click (it
+    /// takes effect at the next start; RSPlayspace never restarts itself).
+    pub auto_install: bool,
+    /// Also offer test (pre-release) builds. Defaults to the running
+    /// build's channel (see [`UpdatesCfg::migrate`]).
     pub prereleases: bool,
     /// A version the user chose to skip (its tag).
     pub skipped: String,
+    /// The version that ran last; a different one now means "just
+    /// updated" (said once).
+    pub last_version: String,
+    /// Which update-defaults revision these settings have had; below
+    /// [`UPDATES_REVISION`] they get the current defaults once.
+    pub revision: u32,
 }
 
 impl Default for UpdatesCfg {
     fn default() -> Self {
         Self {
             check: true,
-            // On while RSPlayspace is in beta: every release so far is a
-            // pre-release, so with this off nobody would hear of one.
-            // Turn the default off with the first stable release.
-            prereleases: true,
+            auto_install: true,
+            // The stable channel until `migrate` knows the build's.
+            prereleases: false,
             skipped: String::new(),
+            last_version: String::new(),
+            // 0: a fresh file is migrated like an old one.
+            revision: 0,
         }
+    }
+}
+
+impl UpdatesCfg {
+    /// Once per revision: settings from before [`UPDATES_REVISION`] (or
+    /// fresh ones) get the plug & play defaults, with test builds
+    /// following the running build's channel (`prerelease_build`: its
+    /// version has a `-beta.N` style suffix). Afterwards the user's own
+    /// choices stick. True when anything changed (save it).
+    pub fn migrate(&mut self, prerelease_build: bool) -> bool {
+        if self.revision >= UPDATES_REVISION {
+            return false;
+        }
+        // Revision 1: automatic installs, checks on, the build's channel.
+        self.check = true;
+        self.auto_install = true;
+        self.prereleases = prerelease_build;
+        self.revision = UPDATES_REVISION;
+        true
+    }
+
+    /// Note that `current` is running. Returns it when a different
+    /// version ran last time (once: it's remembered here). A first run
+    /// (no previous version) says nothing.
+    pub fn note_version(&mut self, current: &str) -> Option<String> {
+        let last = std::mem::replace(&mut self.last_version, current.to_string());
+        (!last.is_empty() && last != current).then(|| current.to_string())
     }
 }
 
@@ -303,7 +347,52 @@ mod tests {
         assert!(!s.grab.left && s.grab.right);
         assert_eq!(s.turn.snap_deg, 45.0);
         assert_eq!(s.recenter.quiet_ms, 1500);
-        assert!(s.updates.check && s.updates.prereleases);
+        assert!(s.updates.check && s.updates.auto_install);
+        assert_eq!(s.updates.revision, 0, "not migrated yet");
+    }
+
+    #[test]
+    fn old_update_settings_migrate_once_and_later_changes_stick() {
+        // beta.2's settings: no auto_install / revision keys, checks off.
+        let old = "[updates]\ncheck = false\nprereleases = false\nskipped = \"\"\n";
+        let mut s: Settings = toml::from_str(old).unwrap();
+        assert_eq!(s.updates.revision, 0);
+        // A beta build: test builds on, automatic installs on.
+        assert!(s.updates.migrate(true));
+        assert!(s.updates.check && s.updates.auto_install && s.updates.prereleases);
+        assert_eq!(s.updates.revision, UPDATES_REVISION);
+        // Stored, and the user's later change survives the next start.
+        s.updates.auto_install = false;
+        s.updates.prereleases = false;
+        let mut back: Settings = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(!back.updates.migrate(true), "already migrated");
+        assert!(!back.updates.auto_install && !back.updates.prereleases);
+    }
+
+    #[test]
+    fn test_builds_follow_the_running_builds_channel() {
+        let mut beta = UpdatesCfg::default();
+        assert!(beta.migrate(true));
+        assert!(beta.prereleases);
+        let mut stable = UpdatesCfg::default();
+        assert!(stable.migrate(false));
+        assert!(!stable.prereleases);
+        assert!(stable.auto_install && stable.check);
+    }
+
+    #[test]
+    fn updated_note_only_once_and_only_after_a_change() {
+        let mut u = UpdatesCfg::default();
+        // First run ever: remembered, nothing said.
+        assert_eq!(u.note_version("0.1.0-beta.3"), None);
+        assert_eq!(u.last_version, "0.1.0-beta.3");
+        assert_eq!(u.note_version("0.1.0-beta.3"), None);
+        // A new version starts: said once.
+        assert_eq!(
+            u.note_version("0.1.0-beta.4").as_deref(),
+            Some("0.1.0-beta.4")
+        );
+        assert_eq!(u.note_version("0.1.0-beta.4"), None);
     }
 
     #[test]
