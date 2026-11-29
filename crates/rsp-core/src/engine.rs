@@ -144,6 +144,9 @@ const FLOOR_SAMPLES: u32 = 25;
 /// opened in the wrong place and couldn't be clicked (tester, Steam
 /// Frame).
 const SETTLE_S: f64 = 0.3;
+/// How long a previewed offset still counts as ours when it turns up in
+/// SteamVR's room setup.
+const PREVIEW_MEMORY_S: f64 = 10.0;
 /// A frame where the hand "moved" further than this is a tracking glitch.
 const GLITCH_M: f32 = 100.0;
 
@@ -161,6 +164,11 @@ pub struct Engine {
     /// SteamVR put its room setup straight back after a save (the Steam
     /// Frame owns its room): preview only from then on.
     save_refused: bool,
+    /// Offsets previewed in the last [`PREVIEW_MEMORY_S`] (time, offset):
+    /// the Frame sometimes copies an older preview into its room setup.
+    previewed: std::collections::VecDeque<(f64, Offset)>,
+    /// The dashboard was open last tick (for the log).
+    dash_was_open: bool,
     grab: Option<(Side, Affine3A)>,
     was_held: [bool; 2],
     walls: Vec<Wall>,
@@ -198,6 +206,8 @@ impl Engine {
             committed: None,
             moved_at: 0.0,
             save_refused: false,
+            previewed: Default::default(),
+            dash_was_open: false,
             grab: None,
             was_held: [false; 2],
             walls: Vec::new(),
@@ -378,6 +388,15 @@ impl Engine {
             s.autoturn.enabled = !s.autoturn.enabled;
         }
 
+        if f.dashboard_open != self.dash_was_open {
+            self.dash_was_open = f.dashboard_open;
+            tracing::debug!(
+                "dashboard {}: offset {:?}, preview only {}",
+                if f.dashboard_open { "opened" } else { "closed" },
+                self.offset,
+                self.save_refused
+            );
+        }
         let before = self.offset;
         if !f.dashboard_open {
             self.drag(s, f);
@@ -516,11 +535,20 @@ impl Engine {
         // Preview only (the Frame): SteamVR flips its room between the
         // plain base and our preview on its own (seen around the
         // dashboard opening). Both are ours, neither is a recenter.
+        // It also copies *older* previews (from earlier in a drag) into
+        // its room setup; reading those as recenters moved the base by
+        // that offset each time, and you drifted metres away (tester).
         if self.save_refused {
-            let with_offset = space::zero_poses(&b.standing, &b.seated, &self.offset).0;
-            if live.is_some_and(|z| {
-                z.abs_diff_eq(b.standing, 1e-4) || z.abs_diff_eq(with_offset, 1e-4)
-            }) {
+            let ours = |o: &Offset| {
+                live.is_some_and(|z| {
+                    z.abs_diff_eq(space::zero_poses(&b.standing, &b.seated, o).0, 1e-3)
+                })
+            };
+            if ours(&Offset::ZERO)
+                || ours(&self.offset)
+                || self.previewed.iter().any(|(_, o)| ours(o))
+            {
+                tracing::debug!("zero-pose check: SteamVR's room is one of our previews");
                 return false;
             }
         }
@@ -580,9 +608,15 @@ impl Engine {
             let i = side.index();
             let held = f.grab[i] && enabled[i];
             if held && !self.was_held[i] {
+                tracing::debug!(
+                    "grab pressed: {side:?} (hand tracked {})",
+                    f.hands[i].is_some()
+                );
                 if let Some(p) = f.hands[i] {
                     self.grab = Some((side, p));
                 }
+            } else if !held && self.was_held[i] {
+                tracing::debug!("grab released: {side:?}, offset {:?}", self.offset);
             }
             self.was_held[i] = held;
         }
@@ -701,6 +735,15 @@ impl Engine {
                 let (st, se) = space::zero_poses(&b.standing, &b.seated, &o);
                 rt.set_working_zero(&st, &se);
                 rt.show_preview(true);
+                let now = self.last_now.unwrap_or(0.0);
+                self.previewed.push_back((now, o));
+                while self
+                    .previewed
+                    .front()
+                    .is_some_and(|(t, _)| now - t > PREVIEW_MEMORY_S || self.previewed.len() > 4096)
+                {
+                    self.previewed.pop_front();
+                }
             }
             None => {
                 rt.show_preview(false);
@@ -1523,5 +1566,56 @@ mod tests {
             t += 2.0;
         }
         assert_eq!(e.offset, off);
+    }
+
+    /// Steam Frame (tester, drifted 2.4 m): it copied a preview from
+    /// earlier in a drag into its room setup. Still ours: the base stays.
+    #[test]
+    fn an_older_preview_turning_up_in_steamvr_is_ours() {
+        let rt = Fake::new(base());
+        let mut s = settings();
+        let mut e = Engine::new(&rt, Offset::ZERO, None);
+        let f = |now| Frame {
+            self_recentering: true,
+            ..frame(now)
+        };
+        e.tick(&rt, &mut s, &f(0.0));
+        // Drag 1 m back over half a second.
+        for k in 0..=50 {
+            let mut fr = grab_frame(
+                0.01 + k as f64 * 0.01,
+                at(0.0, 1.0, -0.5 + 0.02 * k as f32),
+                true,
+            );
+            fr.self_recentering = true;
+            e.tick(&rt, &mut s, &fr);
+        }
+        let mut fr = grab_frame(0.6, at(0.0, 1.0, 0.5), false);
+        fr.self_recentering = true;
+        e.tick(&rt, &mut s, &fr);
+        let off = e.offset;
+        // The Frame copies the preview from halfway through the drag.
+        let halfway = Offset {
+            pos: [off.pos[0], off.pos[1], off.pos[2] / 2.0],
+            yaw: 0.0,
+        };
+        let probe = at(0.0, 1.0, 0.0);
+        let want = space::zero_poses(&base(), &base(), &off).0.inverse() * probe;
+        // Halfway through the drag the offset was 25 steps of 2 cm.
+        let mid = space::zero_poses(&base(), &base(), &halfway);
+        *rt.live.borrow_mut() = mid;
+        e.tick(
+            &rt,
+            &mut s,
+            &Frame {
+                zero_pose_reset: true,
+                ..f(0.7)
+            },
+        );
+        for k in 1..30 {
+            e.tick(&rt, &mut s, &f(0.7 + k as f64 * 0.1));
+        }
+        assert_eq!(e.offset, off);
+        assert!(rt.standing(probe).abs_diff_eq(want, 1e-3), "no drift");
     }
 }

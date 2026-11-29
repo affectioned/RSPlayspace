@@ -241,6 +241,7 @@ pub fn run(settings_path: &Path, mut s: Settings, note: Option<String>) -> Resul
     let mut save_at: Option<Instant> = None;
     let mut dashboard_open = overlay.is_dashboard_visible();
     let mut pending_ui: Vec<egui::Event> = Vec::new();
+    let mut grab_diag = (0, false, false, false, false, false);
     // Laser wobble must not turn clicks into drags.
     let mut steady = crate::steady::Steady::default();
 
@@ -282,7 +283,21 @@ pub fn run(settings_path: &Path, mut s: Settings, note: Option<String>) -> Resul
             }
         }
 
-        input.update();
+        let upd = input.update();
+        // Diagnostics (tester: grab did nothing with Index controllers on
+        // a Steam Frame): what SteamVR says about the grab action.
+        {
+            let d = |h| input.digital(act.grab, Some(h));
+            let (l, r) = (d(Hand::Left), d(Hand::Right));
+            let st = (upd, l.active, l.down, r.active, r.down, dashboard_open);
+            if st != grab_diag {
+                info!(
+                    "grab input: update {upd}, left active {} down {}, right active {} down {}, dashboard open {dashboard_open}",
+                    l.active, l.down, r.active, r.down
+                );
+                grab_diag = st;
+            }
+        }
         let held = |h| input.digital(act.grab, Some(h)).held();
         let pressed = |x| input.digital(x, None).pressed();
         let poses = system.raw_poses();

@@ -101,8 +101,13 @@ fn init_logging() {
     let dir = Settings::dir();
     let _ = std::fs::create_dir_all(&dir);
     let file = std::fs::File::create(dir.join("rsplayspace.log")).ok();
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info,wgpu_core=warn,wgpu_hal=warn,naga=warn"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        EnvFilter::new(
+            // rsp_core at debug while testing on the Steam Frame: its
+            // room-setup events are only visible there.
+            "info,rsp_core=debug,wgpu_core=warn,wgpu_hal=warn,naga=warn",
+        )
+    });
     let reg = tracing_subscriber::registry()
         .with(filter)
         .with(fmt::layer().with_writer(std::io::stderr));

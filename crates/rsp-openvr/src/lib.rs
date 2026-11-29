@@ -1435,13 +1435,16 @@ impl Input<'_> {
     }
 
     /// Pump SteamVR Input; call once per frame before reading actions.
-    pub fn update(&self) {
+    /// Refresh the action state; SteamVR's error code if it refused.
+    pub fn update(&self) -> i32 {
         let mut set = sys::VRActiveActionSet_t {
             ulActionSet: self.set,
             ..Default::default()
         };
         // SAFETY: slot 4 (pinned); one live set struct of the stated size.
-        unsafe { (self.t().UpdateActionState)(&mut set, std::mem::size_of_val(&set) as u32, 1) };
+        unsafe {
+            (self.t().UpdateActionState)(&mut set, std::mem::size_of_val(&set) as u32, 1) as i32
+        }
     }
 
     pub fn digital(&self, a: Action, hand: Option<Hand>) -> Digital {
