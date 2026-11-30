@@ -147,6 +147,8 @@ const SETTLE_S: f64 = 0.3;
 /// How long a previewed offset still counts as ours when it turns up in
 /// SteamVR's room setup.
 const PREVIEW_MEMORY_S: f64 = 10.0;
+/// How many rooms we rested on ([`Engine::known_rooms`]) to remember.
+const KNOWN_ROOMS: usize = 64;
 /// A frame where the hand "moved" further than this is a tracking glitch.
 const GLITCH_M: f32 = 100.0;
 
@@ -167,6 +169,16 @@ pub struct Engine {
     /// Offsets previewed in the last [`PREVIEW_MEMORY_S`] (time, offset):
     /// the Frame sometimes copies an older preview into its room setup.
     previewed: std::collections::VecDeque<(f64, Offset)>,
+    /// Every room setup this session that was ours for a while, as
+    /// absolute standing zero poses: the bases we read and the previews
+    /// that stayed up at least [`SETTLE_S`]. The Frame also brings back
+    /// much older ones (the offset restored at start, 80 s and a drag
+    /// later): taking that for a recenter moved the base by metres and
+    /// the dashboard opened out of reach (tester). Absolute, so they
+    /// still match after the base changes.
+    known_rooms: Vec<Affine3A>,
+    /// When `applied` last changed.
+    applied_at: f64,
     /// The dashboard was open last tick (for the log).
     dash_was_open: bool,
     grab: Option<(Side, Affine3A)>,
@@ -207,6 +219,8 @@ impl Engine {
             moved_at: 0.0,
             save_refused: false,
             previewed: Default::default(),
+            known_rooms: Vec::new(),
+            applied_at: 0.0,
             dash_was_open: false,
             grab: None,
             was_held: [false; 2],
@@ -234,9 +248,10 @@ impl Engine {
                     self.twist
                         .frame_turned(space::wrap(yaw_of(&standing) - yaw_of(&old.standing)));
                 }
+                self.preview_gone(); // against the old base
                 self.base = Some(Base { standing, seated });
+                self.remember_room(standing);
                 self.walls = walls_from_quads(&rt.live_bounds());
-                self.applied = None;
                 self.committed = None;
                 self.status.ready = true;
                 true
@@ -347,7 +362,7 @@ impl Engine {
             self.save(rt, None);
             rt.show_preview(false);
             rt.revert();
-            self.applied = None;
+            self.preview_gone();
             self.grab = None;
         }
         if f.room_setup_committed && self.room_setup {
@@ -508,14 +523,14 @@ impl Engine {
         rt.set_working_zero(&st, &se);
         if !rt.commit_live() {
             tracing::warn!("SteamVR didn't take the offset");
-            self.applied = None; // the preview gets put back
+            self.preview_gone(); // the preview gets put back
             return false;
         }
         rt.show_preview(false);
         rt.revert();
         tracing::debug!("saved into the room setup: {target:?}");
         self.committed = target;
-        self.applied = None;
+        self.preview_gone();
         true
     }
 
@@ -525,7 +540,7 @@ impl Engine {
     /// = live; the next `apply` puts the preview back.
     fn live_moved(&mut self, rt: &dyn Runtime) -> bool {
         rt.revert();
-        self.applied = None;
+        self.preview_gone();
         let Some(b) = self.base else { return true };
         let expect = match self.committed {
             Some(o) => space::zero_poses(&b.standing, &b.seated, &o).0,
@@ -555,6 +570,7 @@ impl Engine {
             if ours(&Offset::ZERO)
                 || ours(&self.offset)
                 || self.previewed.iter().any(|(_, o)| ours(o))
+                || live.is_some_and(|z| self.known_rooms.iter().any(|k| z.abs_diff_eq(*k, 1e-3)))
             {
                 tracing::debug!("zero-pose check: SteamVR's room is one of our previews");
                 return false;
@@ -589,9 +605,32 @@ impl Engine {
         } else {
             standing
         };
+        self.preview_gone(); // against the old base
         self.base = Some(Base { standing, seated });
+        self.remember_room(standing);
         self.walls = walls_from_quads(&rt.live_bounds());
-        self.applied = None;
+    }
+
+    /// The preview is gone (hidden, reverted or replaced): if it stayed
+    /// up for a while, remember its room as ours.
+    fn preview_gone(&mut self) {
+        if let (Some(prev), Some(b)) = (self.applied.take(), self.base) {
+            if self.last_now.unwrap_or(0.0) - self.applied_at >= SETTLE_S {
+                self.remember_room(space::zero_poses(&b.standing, &b.seated, &prev).0);
+            }
+        }
+    }
+
+    /// Note a room setup (absolute standing zero pose) as ours.
+    fn remember_room(&mut self, z: Affine3A) {
+        if self.known_rooms.iter().any(|k| k.abs_diff_eq(z, 1e-4)) {
+            return;
+        }
+        if self.known_rooms.len() >= KNOWN_ROOMS {
+            // Keep the first (the room SteamVR had when we started).
+            self.known_rooms.remove(1);
+        }
+        self.known_rooms.push(z);
     }
 
     /// Moves can only be previewed (the headset owns its room setup):
@@ -751,12 +790,14 @@ impl Engine {
         if want == self.applied {
             return;
         }
+        let now = self.last_now.unwrap_or(0.0);
+        self.preview_gone();
+        self.applied_at = now;
         match want {
             Some(o) => {
                 let (st, se) = space::zero_poses(&b.standing, &b.seated, &o);
                 rt.set_working_zero(&st, &se);
                 rt.show_preview(true);
-                let now = self.last_now.unwrap_or(0.0);
                 self.previewed.push_back((now, o));
                 while self
                     .previewed
@@ -1056,6 +1097,65 @@ mod tests {
         assert!(z
             .unwrap()
             .abs_diff_eq(space::zero_poses(&recentred, &recentred, &off).0, 1e-4));
+    }
+
+    #[test]
+    fn the_frame_bringing_back_an_old_preview_is_no_recenter() {
+        // Tester log, Steam Frame: the offset restored at start was
+        // previewed, then a grab moved it; 80 s later the Frame put the
+        // start preview into its room setup, then went back to the base.
+        // Both were read as recenters, the base moved ~3 m and the
+        // dashboard opened out of reach.
+        let rt = Fake::new(base());
+        let mut s = settings();
+        let start = Offset {
+            pos: [0.96, -0.32, -2.91],
+            yaw: 0.0,
+        };
+        let moved = Offset {
+            pos: [1.10, -0.10, -2.42],
+            yaw: 0.0,
+        };
+        let frame_hmd = |now: f64, reset: bool| Frame {
+            zero_pose_reset: reset,
+            self_recentering: true,
+            ..frame(now)
+        };
+        let mut e = Engine::new(&rt, start, None);
+        for k in 0..10 {
+            e.tick(&rt, &mut s, &frame_hmd(k as f64 * 0.1, false));
+        }
+        e.offset = moved;
+        e.tick(&rt, &mut s, &frame_hmd(1.0, false));
+        // Opening and closing the dashboard re-shows the preview (as in
+        // the log), which also ages the start one out of the 10 s memory.
+        e.tick(
+            &rt,
+            &mut s,
+            &Frame {
+                dashboard_open: true,
+                ..frame_hmd(30.0, false)
+            },
+        );
+        e.tick(&rt, &mut s, &frame_hmd(31.0, false));
+        e.tick(&rt, &mut s, &frame_hmd(80.0, false));
+        let old = space::zero_poses(&base(), &base(), &start).0;
+        for (t, live) in [(80.0, old), (90.0, base())] {
+            *rt.live.borrow_mut() = (live, live);
+            e.tick(&rt, &mut s, &frame_hmd(t, true));
+            e.tick(&rt, &mut s, &frame_hmd(t + 2.0, false));
+            assert!(
+                e.base.unwrap().standing.abs_diff_eq(base(), 1e-5),
+                "base moved at {t}"
+            );
+            assert_eq!(e.offset, moved);
+        }
+        // A real recenter (somewhere we never were) still counts.
+        let recentred = Affine3A::from_translation(Vec3::new(2.0, 0.0, 2.0));
+        *rt.live.borrow_mut() = (recentred, recentred);
+        e.tick(&rt, &mut s, &frame_hmd(100.0, true));
+        e.tick(&rt, &mut s, &frame_hmd(102.0, false));
+        assert!(e.base.unwrap().standing.abs_diff_eq(recentred, 1e-5));
     }
 
     #[test]
