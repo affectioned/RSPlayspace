@@ -122,12 +122,15 @@ Settings issues this design learns from.
 
 ## Performance targets
 
-| | Target | Measured (Steam Frame, 2026-11-28) |
+| | Target | Measured |
 |---|---|---|
 | Cold start → ready in VR | < 1 s | 0.6–1.8 s in the logs (start → headset found) |
-| Idle RAM | < 60 MB | ~148 MB working set: over target, mostly the GPU device for the dashboard tab; being worked on |
-| Idle CPU | < 1 % | ~2 % of one core (0.08 % of a 24-thread CPU) |
+| Idle RAM | < 60 MB | ~98 MB working set: over target |
+| Idle CPU | < 1 % | ~1 % of one core |
+| GPU memory (dedicated) | | ~94 MB |
 | Added latency while dragging | none | none (applied the same frame) |
+
+Measured 2026-11-30, idle, SteamVR running (null headset driver), on a desktop with an RTX 5080; CPU is % of one core.
 
 One small loop paced to the compositor's frames does the work. The
 dashboard tab is only drawn while it's open, and only when something on it
