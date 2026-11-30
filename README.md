@@ -1,7 +1,9 @@
 # RSPlayspace
 
-Move, turn and level your SteamVR playspace. A small, standalone overlay
-app from the RSOverlay family, written in Rust.
+Move, turn and level your SteamVR playspace. A free, open-source
+**OpenVR Advanced Settings (OVR Advanced Settings) alternative** for its
+playspace features (space drag, offsets, fix floor, auto-turn), from the
+RSOverlay family, written in Rust. It imports your OVRAS settings.
 
 > Public beta. Steam release planned. Tested on a Steam Frame (with its
 > own and Index controllers); other headsets are covered by simulated
