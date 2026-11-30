@@ -5,7 +5,7 @@
 
 **Move, turn and level your SteamVR playspace.**
 
-Free alternative to **OVR Advanced Settings** · Windows · SteamVR · MIT OR Apache-2.0
+Alternative to **OVR Advanced Settings** · Free · Windows · SteamVR · MIT OR Apache-2.0
 
 **[Download](https://github.com/rsvr-apps/RSPlayspace/releases)** · [Website](https://rsvr-apps.github.io/rsplayspace/) · or install with [RSVR Setup](https://github.com/rsvr-apps/RSVR-Setup/releases)
 
