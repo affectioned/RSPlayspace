@@ -496,7 +496,7 @@ impl Engine {
         // centre, and saving now would overwrite it.
         // Headsets that manage their own room (the Steam Frame) undo a
         // save within milliseconds (seen in the log): don't even try.
-        if f.self_recentering {
+        if f.self_recentering && !s.debug.try_saves {
             self.save_refused = true;
         }
         let settled =
@@ -528,7 +528,7 @@ impl Engine {
         }
         rt.show_preview(false);
         rt.revert();
-        tracing::debug!("saved into the room setup: {target:?}");
+        tracing::info!("saved into the room setup: {target:?}");
         self.committed = target;
         self.preview_gone();
         true

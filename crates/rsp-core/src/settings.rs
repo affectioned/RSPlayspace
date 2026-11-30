@@ -14,8 +14,21 @@ pub struct Settings {
     pub autoturn: AutoTurnCfg,
     pub floor: FloorCfg,
     pub updates: UpdatesCfg,
+    pub debug: DebugCfg,
     /// Last: its profiles are an array of tables.
     pub offsets: OffsetsCfg,
+}
+
+/// Hidden test switches (not in the UI; edit settings.toml).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DebugCfg {
+    /// Try saving moves into SteamVR's room setup even on headsets that
+    /// recenter by themselves (the Steam Frame), instead of assuming they
+    /// undo it. For re-checking that assumption: SpaceSync re-applying a
+    /// stale room snapshot looked exactly like the Frame undoing our
+    /// saves. The log shows whether SteamVR puts the room back.
+    pub try_saves: bool,
 }
 
 /// Grab the world with a controller and pull it (space drag).
