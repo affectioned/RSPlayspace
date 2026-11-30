@@ -20,6 +20,13 @@ RSOverlay family, written in Rust. It imports your OVRAS settings.
 <sub>Everything at a glance: [overview.png](docs/store/overview.png). Real UI
 renders with demo values; see [docs/store](docs/store/README.md).</sub>
 
+## Why RSPlayspace
+
+OpenVR Advanced Settings is a big settings suite, and I only used its playspace mover. Its issue tracker has years of playspace reports: the space snapping back, recenters fighting the offset, bounds drifting. And headsets that recenter themselves, like the Steam Frame, need offsets that survive those recenters.
+
+RSPlayspace does only the playspace part (drag, turn, fix floor, auto-turn), written from scratch with those reports in mind, in a small native app that brings your OVR Advanced Settings settings over on first start.
+
+
 ## Features
 
 - **Grab the world:** hold the grab button (B on Index, Y / B on Touch,
