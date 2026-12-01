@@ -92,9 +92,14 @@ impl Runtime for Steam<'_> {
     }
 }
 
-/// The manifest's key for the program path on this OS.
+/// The manifest's key for the program path on this OS. SteamVR on ARM
+/// Linux (the Steam Frame) reads `binary_path_linux_arm`, not
+/// `binary_path_linux` (seen in its runtime.vrmanifest); without it
+/// SetApplicationAutoLaunch failed with 104, unknown application.
 const BINARY_KEY: &str = if cfg!(windows) {
     "binary_path_windows"
+} else if cfg!(target_arch = "aarch64") {
+    "binary_path_linux_arm"
 } else {
     "binary_path_linux"
 };
@@ -574,6 +579,8 @@ mod tests {
         assert_eq!(app[super::BINARY_KEY], exe.to_string_lossy().as_ref());
         let (here, other) = if cfg!(windows) {
             ("binary_path_windows", "binary_path_linux")
+        } else if cfg!(target_arch = "aarch64") {
+            ("binary_path_linux_arm", "binary_path_windows")
         } else {
             ("binary_path_linux", "binary_path_windows")
         };
