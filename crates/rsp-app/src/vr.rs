@@ -92,28 +92,38 @@ impl Runtime for Steam<'_> {
     }
 }
 
+/// The manifest's key for the program path on this OS.
+const BINARY_KEY: &str = if cfg!(windows) {
+    "binary_path_windows"
+} else {
+    "binary_path_linux"
+};
+
+/// The .vrmanifest document: `exe` goes under this OS's binary key.
+fn manifest(exe: &Path, dir: &Path, actions: &Path) -> serde_json::Value {
+    let mut app = serde_json::json!({
+        "app_key": APP_KEY,
+        "launch_type": "binary",
+        "arguments": "",
+        "is_dashboard_overlay": true,
+        "image_path": dir.join("icon.png").to_string_lossy(),
+        "action_manifest_path": actions.to_string_lossy(),
+        "strings": { "en_us": {
+            "name": "RSPlayspace",
+            "description": "Move, turn and level your playspace"
+        } }
+    });
+    app[BINARY_KEY] = serde_json::Value::from(exe.to_string_lossy().into_owned());
+    serde_json::json!({ "source": "builtin", "applications": [app] })
+}
+
 /// The .vrmanifest that makes this a SteamVR overlay app, started with
 /// SteamVR (auto-launch is on the first time; the user decides after).
 fn register(vr: &OpenVr, dir: &Path, actions: &Path) {
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = update::current_exe() else {
         return warn!("can't find our own exe; no auto-launch");
     };
-    let doc = serde_json::json!({
-        "source": "builtin",
-        "applications": [{
-            "app_key": APP_KEY,
-            "launch_type": "binary",
-            "binary_path_windows": exe.to_string_lossy(),
-            "arguments": "",
-            "is_dashboard_overlay": true,
-            "image_path": dir.join("icon.png").to_string_lossy(),
-            "action_manifest_path": actions.to_string_lossy(),
-            "strings": { "en_us": {
-                "name": "RSPlayspace",
-                "description": "Move, turn and level your playspace"
-            } }
-        }]
-    });
+    let doc = manifest(&exe, dir, actions);
     let path = dir.join("rsplayspace.vrmanifest");
     if let Err(e) = std::fs::write(
         &path,
@@ -205,7 +215,7 @@ pub fn run(
         autoturn: a("AutoTurnToggle")?,
     };
 
-    let gpu = Gpu::new()?;
+    let gpu = Gpu::for_steamvr(&vr)?;
     let mut panel = Panel::new(&gpu, DASH_PX, DASH_PPP, true)?;
     let (dash, thumb) = overlay
         .create_dashboard(DASH_KEY, "RSPlayspace")
@@ -384,9 +394,21 @@ pub fn run(
             let mut acts = Vec::new();
             let repaint = panel.render(&gpu, raw_in, |ctx| acts = page.show(ctx, &mut s, &view));
             // SAFETY: the resource and queue belong to `panel`, alive here.
+            #[cfg(windows)]
             unsafe {
                 if let Err(e) = overlay.set_texture_d3d12(dash, panel.raw.0, panel.raw.1) {
                     warn!("dashboard texture: {e}");
+                }
+            }
+            // SAFETY: the image and device handles belong to `panel` and
+            // `gpu`, alive here; render() finished the drawing and left the
+            // image in TRANSFER_SRC_OPTIMAL.
+            #[cfg(not(windows))]
+            if let Some(img) = &panel.vk {
+                unsafe {
+                    if let Err(e) = overlay.set_texture_vulkan(dash, img) {
+                        warn!("dashboard texture: {e}");
+                    }
                 }
             }
             next_ui = repaint.map(|d| Instant::now() + d.max(Duration::from_millis(16)));
@@ -534,6 +556,29 @@ mod tests {
         assert!(super::wireless("quest 3 oculus"));
         assert!(!super::wireless("index valve knuckles"));
         assert!(!super::wireless("vive htc"));
+    }
+
+    #[test]
+    fn the_manifest_names_the_program_for_this_os_only() {
+        use std::path::Path;
+        let exe = Path::new(if cfg!(windows) {
+            r"C:\Apps\rsplayspace.exe"
+        } else {
+            "/opt/rsplayspace/rsplayspace"
+        });
+        let m = super::manifest(exe, Path::new("cfg"), Path::new("cfg/actions.json"));
+        let app = &m["applications"][0];
+        assert_eq!(app["app_key"], super::APP_KEY);
+        assert_eq!(app["launch_type"], "binary");
+        assert_eq!(app["is_dashboard_overlay"], true);
+        assert_eq!(app[super::BINARY_KEY], exe.to_string_lossy().as_ref());
+        let (here, other) = if cfg!(windows) {
+            ("binary_path_windows", "binary_path_linux")
+        } else {
+            ("binary_path_linux", "binary_path_windows")
+        };
+        assert_eq!(super::BINARY_KEY, here);
+        assert!(app.get(other).is_none());
     }
 
     #[test]

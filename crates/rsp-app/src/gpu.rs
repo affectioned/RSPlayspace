@@ -1,7 +1,14 @@
-//! wgpu on Direct3D 12 and an egui panel drawn into a texture SteamVR
-//! can read (the same zero-copy path RSOverlay uses).
+//! wgpu on Direct3D 12 (Windows) or Vulkan (Linux) and an egui panel
+//! drawn into a texture SteamVR can read (the same zero-copy path
+//! RSOverlay uses).
 
-use anyhow::{anyhow, Context, Result};
+#[cfg(not(windows))]
+#[path = "gpu_vulkan.rs"]
+mod vulkan;
+
+#[cfg(windows)]
+use anyhow::anyhow;
+use anyhow::{Context, Result};
 use std::ffi::c_void;
 
 pub struct Gpu {
@@ -38,6 +45,23 @@ impl Gpu {
         .context("requesting a GPU device")?;
         Ok(Gpu { device, queue })
     }
+
+    /// The device SteamVR will read panel textures from. Windows: the
+    /// ordinary device. Linux: a Vulkan device on the headset's GPU with
+    /// the extensions SteamVR asks for (needs OpenVR to be initialised).
+    #[cfg(windows)]
+    pub fn for_steamvr(_vr: &rsp_openvr::OpenVr) -> Result<Gpu> {
+        Gpu::new()
+    }
+
+    #[cfg(not(windows))]
+    pub fn for_steamvr(vr: &rsp_openvr::OpenVr) -> Result<Gpu> {
+        let o = vulkan::open(vr)?;
+        Ok(Gpu {
+            device: o.device,
+            queue: o.queue,
+        })
+    }
 }
 
 /// An egui page rendered into its own texture.
@@ -49,7 +73,15 @@ pub struct Panel {
     pub size: [u32; 2],
     pub ppp: f32,
     /// D3D12 resource + queue for SteamVR (null off Windows / offscreen).
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub raw: (*mut c_void, *mut c_void),
+    /// The Vulkan image + device handles for SteamVR (Linux, shared panel).
+    #[cfg(not(windows))]
+    pub vk: Option<rsp_openvr::VulkanImage>,
+    /// 4 bytes the panel copies one pixel into after drawing, so the image
+    /// ends up in TRANSFER_SRC_OPTIMAL (what SteamVR reads it as).
+    #[cfg(not(windows))]
+    sync_buf: Option<wgpu::Buffer>,
 }
 
 impl Panel {
@@ -64,7 +96,27 @@ impl Panel {
                 (t, (r, q))
             }
             #[cfg(not(windows))]
-            return Err(anyhow!("SteamVR textures need Windows"));
+            {
+                let t = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("dashboard"),
+                    size: wgpu::Extent3d {
+                        width: size[0],
+                        height: size[1],
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    // SteamVR copies the image with the transfer queue:
+                    // TRANSFER_SRC (COPY_SRC) and SAMPLED (TEXTURE_BINDING).
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::COPY_SRC
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                (t, (std::ptr::null_mut(), std::ptr::null_mut()))
+            }
         } else {
             let t = gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("panel"),
@@ -83,6 +135,21 @@ impl Panel {
             (t, (std::ptr::null_mut(), std::ptr::null_mut()))
         };
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        #[cfg(not(windows))]
+        let vk = if shared {
+            Some(vulkan::image_for_steamvr(&gpu.device, &tex, size)?)
+        } else {
+            None
+        };
+        #[cfg(not(windows))]
+        let sync_buf = shared.then(|| {
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("panel sync"),
+                size: 4,
+                usage: wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(ppp);
         crate::ui::install_style(&ctx);
@@ -94,6 +161,10 @@ impl Panel {
             size,
             ppp,
             raw,
+            #[cfg(not(windows))]
+            vk,
+            #[cfg(not(windows))]
+            sync_buf,
         })
     }
 
@@ -150,7 +221,33 @@ impl Panel {
         for id in &out.textures_delta.free {
             self.renderer.free_texture(id);
         }
+        // Linux: SteamVR reads the image as TRANSFER_SRC_OPTIMAL. Copying
+        // one pixel makes wgpu leave it in that layout, and waiting for the
+        // queue means the drawing is done before SetOverlayTexture.
+        #[cfg(not(windows))]
+        if let Some(buf) = &self.sync_buf {
+            enc.copy_texture_to_buffer(
+                self.tex.as_image_copy(),
+                wgpu::ImageCopyBuffer {
+                    buffer: buf,
+                    layout: wgpu::ImageDataLayout {
+                        offset: 0,
+                        bytes_per_row: None,
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
         gpu.queue.submit(Some(enc.finish()));
+        #[cfg(not(windows))]
+        if self.sync_buf.is_some() {
+            gpu.device.poll(wgpu::Maintain::Wait);
+        }
         out.viewport_output
             .values()
             .next()

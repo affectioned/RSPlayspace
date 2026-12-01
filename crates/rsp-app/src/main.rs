@@ -128,8 +128,8 @@ pub fn import_ovras(s: &mut Settings) -> Option<rsp_core::migrate::Report> {
     Some(r)
 }
 
-/// Log to `%APPDATA%\RSPlayspace\rsplayspace.log` (fresh each run) and
-/// stderr. `RUST_LOG` overrides the level.
+/// Log to `%APPDATA%\RSPlayspace\rsplayspace.log` (Linux:
+/// `~/.config/RSPlayspace/`; fresh each run) and stderr. `RUST_LOG` overrides the level.
 fn init_logging() {
     use tracing_subscriber::{fmt, prelude::*, EnvFilter};
     let dir = Settings::dir();
@@ -173,9 +173,32 @@ fn single_instance() -> Option<windows::Win32::Foundation::HANDLE> {
     }
 }
 
+/// Linux: an exclusive `flock` on `$XDG_RUNTIME_DIR/rsplayspace.lock` (else
+/// a file in the config folder), held for the process lifetime and dropped
+/// by the kernel when we exit, however we exit.
 #[cfg(not(windows))]
-fn single_instance() -> Option<()> {
-    Some(())
+fn single_instance() -> Option<std::fs::File> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute() && p.is_dir())
+        .unwrap_or_else(Settings::dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("rsplayspace.lock"))
+        .map_err(|e| tracing::warn!("single-instance lock: {e}"))
+        .ok()?;
+    match file.try_lock() {
+        Ok(()) => Some(file),
+        Err(std::fs::TryLockError::WouldBlock) => None,
+        // A filesystem without locks: better to run than to refuse.
+        Err(e) => {
+            tracing::warn!("single-instance lock unavailable: {e}");
+            Some(file)
+        }
+    }
 }
 
 /// Every tab as a PNG (store pictures, and checking the UI without VR).

@@ -11,7 +11,13 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 pub fn ovras_ini() -> Option<PathBuf> {
-    let p = PathBuf::from(std::env::var_os("APPDATA")?)
+    // %APPDATA% on Windows; Qt's ini files live in ~/.config on Linux.
+    let base = if cfg!(windows) {
+        PathBuf::from(std::env::var_os("APPDATA")?)
+    } else {
+        crate::settings::config_home()
+    };
+    let p = base
         .join("AdvancedSettings-Team")
         .join("OVR Advanced Settings.ini");
     p.is_file().then_some(p)

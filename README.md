@@ -139,7 +139,8 @@ Settings issues this design learns from.
   altogether with *Check at start and every 6 hours*. *Include test builds*
   starts on if you run a test build and off on a stable one. Local builds
   and the Steam build never check
-- Settings and the log stay in `%APPDATA%\RSPlayspace`
+- Settings and the log stay in `%APPDATA%\RSPlayspace` (Linux:
+  `~/.config/RSPlayspace`)
 - Never asks for administrator rights
 - `unsafe` only at FFI boundaries; OpenVR vtable slots are pinned by
   compile-time asserts against Valve's official headers
@@ -164,7 +165,7 @@ changed.
 
 ## Building
 
-Windows x64, Rust stable (edition 2021).
+Windows x64, Rust stable (edition 2021). Linux: see below.
 
 ```sh
 cargo build --release          # target/release/rsplayspace.exe
@@ -175,6 +176,68 @@ target/debug/rsplayspace.exe --screenshot docs/store   # every tab, 1920×1080
 Run it once with SteamVR running: it registers itself as a SteamVR overlay
 app and starts with SteamVR from then on (change that in SteamVR ›
 Settings › Startup / Shutdown).
+
+## Linux (untested, testers wanted)
+
+RSPlayspace is being ported to desktop Linux (x86_64) with SteamVR. It
+builds and passes its tests in CI, but nobody has run it against a real
+SteamVR on Linux yet, so expect rough edges and please report what you
+find.
+
+**Requirements**
+
+- x86_64 Linux with SteamVR (Steam) installed and working with your
+  headset; a Vulkan driver (Mesa RADV / ANV or NVIDIA) and `libvulkan.so.1`
+- `xdg-open` for the *Report a problem* / *Release page* / log-folder
+  buttons
+
+**Get it**
+
+Download `RSPlayspace-<tag>-linux-x64.tar.gz` from the
+[releases](https://github.com/rsvr-apps/RSPlayspace/releases), unpack it
+anywhere you want to keep it (the in-app updater replaces the binary where
+it sits, so pick a folder you own), or build it: `cargo build --release`
+gives `target/release/rsplayspace`. The tarball also carries
+`libopenvr_api.so` (Valve's OpenVR client library, BSD-3-Clause); keep it
+next to the binary. Without it RSPlayspace looks for the library on the
+system and in SteamVR's runtime folder
+(`~/.config/openvr/openvrpaths.vrpath` → `bin/linux64`).
+
+**First run**
+
+1. Start SteamVR with your headset.
+2. Run `./rsplayspace` once from a terminal (so you see any error). It
+   registers itself with SteamVR, which starts it with SteamVR from then
+   on (SteamVR › Settings › Startup / Shutdown can turn that off), and a
+   RSPlayspace tab appears in the SteamVR dashboard.
+3. If something is wrong, `~/.config/RSPlayspace/rsplayspace.log` says
+   what (set `RUST_LOG=debug` for more). Please attach it to an issue.
+
+**Where things are**
+
+| | |
+|---|---|
+| Settings, log, SteamVR files | `~/.config/RSPlayspace` (or `$XDG_CONFIG_HOME/RSPlayspace`) |
+| Single-instance lock | `$XDG_RUNTIME_DIR/rsplayspace.lock` |
+| App manifest | `~/.config/RSPlayspace/steamvr/rsplayspace.vrmanifest` (points at the binary's current path: if you move it, run it once more) |
+
+**How it differs from Windows**
+
+- The dashboard is drawn with Vulkan and handed to SteamVR as a Vulkan
+  image on a device created with the extensions SteamVR asks for.
+- Updates: the same automatic, next-start install, from the bare
+  `RSPlayspace-<tag>-linux-x64` release asset (SHA-256 checked); the file is
+  replaced in place, so the folder must be writable.
+
+**Known gaps**
+
+- Untested on hardware: the dashboard texture, SteamVR registration and
+  auto-launch, the grab / turn input, and the updater.
+- Wayland versus X11 doesn't matter (there is no window), but Flatpak /
+  sandboxed Steam may hide `~/.config/openvr` or the Vulkan device.
+- Importing OpenVR Advanced Settings looks for
+  `~/.config/AdvancedSettings-Team/OVR Advanced Settings.ini`.
+- aarch64 and 32-bit Linux aren't built.
 
 ## Layout
 

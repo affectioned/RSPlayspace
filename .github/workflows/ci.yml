@@ -36,6 +36,27 @@ jobs:
       - name: Clippy (Steam build)
         run: cargo clippy -p rsp-app --features steam --locked -- -D warnings
 
+  linux:
+    name: Build, test, clippy (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # No -dev packages needed: there's no windowing library in the tree
+      # (wgpu loads Vulkan at run time, ash/libloading), and ring builds
+      # with the runner's gcc.
+      - name: Build
+        run: cargo build --workspace --all-targets --locked
+      # Nothing here needs a GPU or SteamVR: the engine is tested against a
+      # fake, and the Linux updater / install-swap tests run on the runner.
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
   deny:
     name: cargo-deny (licences, advisories, sources)
     runs-on: ubuntu-latest

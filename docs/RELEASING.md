@@ -2,7 +2,7 @@
 
 | | GitHub build | Steam build |
 |---|---|---|
-| Built by | `.github/workflows/release.yml`, job `github` | same workflow, job `steam` (off for now) |
+| Built by | `.github/workflows/release.yml`, job `github` (Windows) and `linux` (needs `github`, uploads to its release) | same workflow, job `steam` (off for now) |
 | Cargo features | default | `--features steam` |
 | Updates | Automatic, in the app: About › Updates (see below). | Steam updates it; the in-app updater is off. |
 | Testers | Pre-releases (`v0.1.0-beta.1`) | A Steam beta branch (default `testers`) |
@@ -40,6 +40,23 @@
    `RSPlayspace-<tag>-windows-x64.exe` + `.exe.sha256` that the in-app
    updater downloads. Each has a SHA-256 file.
 
+   The `linux` job then runs after it (`needs: github`, since the release
+   must exist): tests, clippy, a `--release` build with the same stamps,
+   and uploads with `gh release upload --clobber`:
+
+   - `RSPlayspace-<tag>-linux-x64.tar.gz` (+ `.tar.gz.sha256`): the binary,
+     README, both licences, and Valve's `libopenvr_api.so` + `LICENSE-OPENVR`
+     (fetched from the OpenVR SDK tag pinned in the workflow, `OPENVR_TAG`,
+     and checked against `OPENVR_SO_SHA256`: update both together)
+   - `RSPlayspace-<tag>-linux-x64` (+ `.sha256`): the bare binary the Linux
+     updater downloads. Its name must end in exactly `-linux-x64`: the
+     updater picks assets by suffix (`-windows-x64.exe` on Windows,
+     `-linux-x64` on Linux, plus `.sha256`).
+
+   If the Linux job fails, the Windows release is already out; fix and
+   re-run just that job from the Actions page (`--clobber` replaces any
+   half-uploaded assets).
+
 ## How in-app updates work
 
 - GitHub release builds only. Local builds (no `RSP_VERSION`) and the
@@ -75,7 +92,13 @@
   `.exe.sha256` first, then the exe,
   checks the hash and the `MZ` header, renames the running exe to
   `rsplayspace.old.exe` and writes the new one in its place (put back on
-  any failure). **Restart now** starts the new exe with
+  any failure). **Linux:** the same with the bare `-linux-x64` binary and
+  its `.sha256`, an `\x7fELF` header check, the new file written next to
+  the binary as `rsplayspace.new`, made executable and renamed over the
+  running one (Linux allows that; nothing is left to clean up but a
+  stray `.new` after a crash). HTTPS is `ureq` with rustls and the bundled
+  Mozilla roots (no OpenSSL needed), SHA-256 is the pure-Rust `sha2`;
+  Windows keeps WinHTTP and CNG. **Restart now** starts the new exe with
   `--after-update <pid>` and quits; the new copy waits for the old one to
   exit (it holds the single-instance lock), registers with SteamVR as
   usual and deletes `rsplayspace.old.exe`. Without the restart, the new
@@ -88,6 +111,12 @@
   builds following the build's channel, once; the revision is stored, so a
   user's later change sticks. To push a new update default to existing
   users, bump the revision and add a step to `UpdatesCfg::migrate`.
+
+## What Linux testers do
+
+Unpack the tarball somewhere writable, start SteamVR, run `./rsplayspace`
+once from a terminal. Settings and the log are in `~/.config/RSPlayspace`.
+See the README's Linux section.
 
 ## What testers do
 

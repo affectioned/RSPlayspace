@@ -291,13 +291,35 @@ impl Default for OffsetsCfg {
     }
 }
 
-impl Settings {
-    /// `%APPDATA%\RSPlayspace` (falls back to the working directory).
-    pub fn dir() -> PathBuf {
-        std::env::var_os("APPDATA")
+/// The user's config folder: `%APPDATA%` (Windows), `$XDG_CONFIG_HOME` or
+/// `~/.config` (elsewhere).
+pub fn config_home() -> PathBuf {
+    config_home_from(cfg!(windows), |k| std::env::var_os(k))
+}
+
+/// [`config_home`] with the platform and environment passed in.
+pub fn config_home_from(
+    windows: bool,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> PathBuf {
+    // Per the XDG spec a relative or empty value is ignored.
+    let abs = |k: &str| env(k).map(PathBuf::from).filter(|p| p.has_root());
+    if windows {
+        return env("APPDATA")
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("RSPlayspace")
+            .unwrap_or_else(|| PathBuf::from("."));
+    }
+    abs("XDG_CONFIG_HOME")
+        .or_else(|| abs("HOME").map(|h| h.join(".config")))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+impl Settings {
+    /// `%APPDATA%\RSPlayspace` on Windows, `$XDG_CONFIG_HOME/RSPlayspace`
+    /// (else `~/.config/RSPlayspace`) on Linux; the working directory if
+    /// neither can be found.
+    pub fn dir() -> PathBuf {
+        config_home().join("RSPlayspace")
     }
 
     pub fn path() -> PathBuf {
@@ -335,6 +357,38 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_home_follows_the_platform() {
+        let env = |pairs: &'static [(&str, &str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| std::ffi::OsString::from(*v))
+            }
+        };
+        let win = env(&[("APPDATA", "C:\\Users\\u\\AppData\\Roaming")]);
+        assert_eq!(
+            config_home_from(true, win),
+            PathBuf::from("C:\\Users\\u\\AppData\\Roaming")
+        );
+        assert_eq!(config_home_from(true, env(&[])), PathBuf::from("."));
+        let xdg = env(&[("XDG_CONFIG_HOME", "/cfg"), ("HOME", "/home/u")]);
+        assert_eq!(config_home_from(false, xdg), PathBuf::from("/cfg"));
+        let home = env(&[("HOME", "/home/u")]);
+        assert_eq!(
+            config_home_from(false, home),
+            PathBuf::from("/home/u/.config")
+        );
+        // A relative XDG value is ignored, as the spec says.
+        let rel = env(&[("XDG_CONFIG_HOME", "cfg"), ("HOME", "/home/u")]);
+        assert_eq!(
+            config_home_from(false, rel),
+            PathBuf::from("/home/u/.config")
+        );
+        assert_eq!(config_home_from(false, env(&[])), PathBuf::from("."));
+    }
 
     #[test]
     fn round_trips_through_toml() {
