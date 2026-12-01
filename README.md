@@ -73,6 +73,18 @@ OVR Advanced Settings is a big settings suite, and I only used it to move my pla
 - **Auto-turn:** walk up to a wall and the world turns, so walking
   "forward" takes you along the wall. It turns the way that untwists your
   cable when you face the wall
+- **Boundary** (Floor tab): show SteamVR's boundary as it is, dimmer or
+  hidden (SteamVR's `collisionBounds` › `CollisionBoundsColorGammaA`,
+  153 by default, 0 = invisible). On a Steam Frame there is also *Don't
+  switch to the cameras when I leave the playspace*
+  (`driver_cv` › `enableCompositorRoomView` = false). Both are off by
+  default and nothing is touched until you turn one on. The first time a
+  setting is changed, the value you had is remembered, and switching the
+  option off puts exactly that back (or removes our entry when it was
+  SteamVR's default). It is applied again at every start. Without the
+  boundary or the cameras nothing warns you before a wall, so use it in a
+  space you know is clear. If the cameras still come on after turning it
+  on, restart SteamVR once
 - **Cable counter:** how many turns you've physically made
 - **Profiles:** save offsets by name; optionally put the last one back at
   start

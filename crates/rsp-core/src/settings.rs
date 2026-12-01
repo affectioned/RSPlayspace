@@ -13,6 +13,7 @@ pub struct Settings {
     pub recenter: RecenterCfg,
     pub autoturn: AutoTurnCfg,
     pub floor: FloorCfg,
+    pub boundary: crate::boundary::BoundaryCfg,
     pub updates: UpdatesCfg,
     pub debug: DebugCfg,
     /// Last: its profiles are an array of tables.
@@ -37,7 +38,9 @@ pub struct DebugCfg {
 pub struct GrabCfg {
     pub left: bool,
     pub right: bool,
-    /// Turn the world with the hand's heading while grabbing.
+    /// Turn the world with the hand's heading while grabbing. Off by
+    /// default since 2026-12-01: on, a drag also turned the world with
+    /// every wrist movement, which felt buggy (owner).
     pub turn_with_hand: bool,
     /// Movement multiplier (1 = the world follows the hand exactly).
     pub speed: f32,
@@ -46,6 +49,29 @@ pub struct GrabCfg {
     pub lock_z: bool,
     /// Show the chaperone bounds while the playspace is moving.
     pub show_bounds: bool,
+    /// Which grab-defaults revision these settings have had (see
+    /// [`GrabCfg::upgrade`]); missing in older files, so 0 (not the
+    /// struct default, which is the current revision for fresh settings).
+    #[serde(default)]
+    pub defaults_rev: u32,
+}
+
+/// Current [`GrabCfg::defaults_rev`].
+pub const GRAB_DEFAULTS_REV: u32 = 1;
+
+impl GrabCfg {
+    /// Once: settings from before revision 1 had "Turn with your wrist" on
+    /// by default; switch it off (almost nobody chose it). True when
+    /// anything changed. Runs before an OVRAS import, which may turn it
+    /// back on as the user had it there.
+    pub fn upgrade(&mut self) -> bool {
+        if self.defaults_rev >= GRAB_DEFAULTS_REV {
+            return false;
+        }
+        self.turn_with_hand = false;
+        self.defaults_rev = GRAB_DEFAULTS_REV;
+        true
+    }
 }
 
 impl Default for GrabCfg {
@@ -53,12 +79,13 @@ impl Default for GrabCfg {
         Self {
             left: true,
             right: true,
-            turn_with_hand: true,
+            turn_with_hand: false,
             speed: 1.0,
             lock_x: false,
             lock_y: false,
             lock_z: false,
             show_bounds: false,
+            defaults_rev: GRAB_DEFAULTS_REV,
         }
     }
 }
@@ -357,6 +384,27 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrist_turn_is_switched_off_once_in_older_settings() {
+        // An older file: the field is missing (rev 0) and wrist turn was on.
+        let mut s: Settings = toml::from_str(
+            "[grab]
+turn_with_hand = true
+",
+        )
+        .unwrap();
+        assert_eq!(s.grab.defaults_rev, 0);
+        assert!(s.grab.upgrade());
+        assert!(!s.grab.turn_with_hand);
+        // Turned back on by the user afterwards: it stays on.
+        s.grab.turn_with_hand = true;
+        assert!(!s.grab.upgrade());
+        assert!(s.grab.turn_with_hand);
+        // Fresh settings: already current, off.
+        let mut f = Settings::default();
+        assert!(!f.grab.turn_with_hand && !f.grab.upgrade());
+    }
 
     #[test]
     fn config_home_follows_the_platform() {

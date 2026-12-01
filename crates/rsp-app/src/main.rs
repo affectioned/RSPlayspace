@@ -75,6 +75,9 @@ fn run_vr(after_update: bool) -> Result<()> {
     );
     let before = s.clone();
     let updated = start_updates(&mut s.updates);
+    if s.grab.upgrade() {
+        tracing::info!("grab settings brought up to date: turn with your wrist off");
+    }
     // Switching from OpenVR Advanced Settings: bring its settings over once.
     let mut note = None;
     if first_run {
@@ -293,6 +296,7 @@ fn screenshots(dir: &Path) -> Result<()> {
             headset: "valve index",
             self_recentering: false,
             wireless: false,
+            steam_frame: false,
             preview_only: false,
             update,
             ovras_settings: true,

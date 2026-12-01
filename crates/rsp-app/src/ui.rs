@@ -5,6 +5,7 @@
 
 use crate::update::{self, Install, Mode, Release};
 use egui::{Color32, RichText};
+use rsp_core::boundary::Show;
 use rsp_core::engine::{Side, Status};
 use rsp_core::settings::{OnRecenter, Pivot, Settings, TurnStyle};
 use rsp_core::space::{wrap, Offset};
@@ -343,6 +344,8 @@ pub struct View<'a> {
     pub self_recentering: bool,
     /// No cable: hide the twist counter and untwisting.
     pub wireless: bool,
+    /// A Steam Frame (shows its own boundary / camera option).
+    pub steam_frame: bool,
     /// Moves are previews only (Steam Frame): the offset pauses while
     /// the dashboard is open.
     pub preview_only: bool,
@@ -828,6 +831,35 @@ fn floor_page(ui: &mut egui::Ui, s: &mut Settings, v: &View, out: &mut Vec<Actio
             ui.label(body_muted("Index and Vive controllers' shapes are known, face up or face down. Other controllers are measured from their centre."));
         });
     });
+    boundary_card(ui, s, v);
+}
+
+/// SteamVR's boundary: how visible it is, and (Steam Frame) the cameras.
+fn boundary_card(ui: &mut egui::Ui, s: &mut Settings, v: &View) {
+    let b = &mut s.boundary;
+    card(ui, icons::HEADSET, "Boundary", |ui| {
+        ui.horizontal(|ui| {
+            ui.label(body_muted("Show the boundary"));
+            choice(
+                ui,
+                &mut b.show,
+                &[
+                    (Show::Normal, "Normal"),
+                    (Show::Dim, "Dim"),
+                    (Show::Off, "Hidden"),
+                ],
+            );
+        });
+        // The Steam Frame "no cameras when leaving the playspace" option is
+        // hidden: its only setting (driver_cv/enableCompositorRoomView) also
+        // kept the cameras on as the background (owner, 2026-12-01). The
+        // restore logic stays, so anyone who had it on gets it put back.
+        note(ui, "Without the boundary, nothing warns you before you reach a wall. Only hide it in a space you know is clear.");
+        note(
+            ui,
+            "Normal leaves SteamVR alone; switching back puts back what you had.",
+        );
+    });
 }
 
 fn autoturn_page(ui: &mut egui::Ui, s: &mut Settings, v: &View) {
@@ -1189,6 +1221,7 @@ mod tests {
                 headset: "index",
                 self_recentering: false,
                 wireless: false,
+                steam_frame: false,
                 preview_only: false,
                 update: &up,
                 ovras_settings: true,
@@ -1253,6 +1286,7 @@ mod tests {
                     headset: "index",
                     self_recentering: false,
                     wireless: false,
+                    steam_frame: false,
                     preview_only: false,
                     update: &self.update,
                     ovras_settings: true,

@@ -7,6 +7,7 @@
 //! - VR mode fails gracefully with a clear error if the runtime is missing.
 
 pub mod chaperone;
+pub mod settings;
 pub mod sys;
 
 use libloading::{Library, Symbol};
@@ -14,6 +15,7 @@ use std::ffi::CString;
 use thiserror::Error;
 
 pub use chaperone::{Chaperone, ChaperoneSetup, ConfigFile, Universe};
+pub use settings::VrSettings;
 pub use sys::{HmdMatrix34_t, Texture_t, VROverlayHandle_t};
 
 #[derive(Debug, Error)]

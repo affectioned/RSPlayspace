@@ -6,6 +6,7 @@ use crate::ui::{Action, Page, View};
 use crate::update::{self, Updater};
 use anyhow::{Context, Result};
 use glam::Affine3A;
+use rsp_core::boundary::{self, Key};
 use rsp_core::engine::{Engine, Frame, Pad, Runtime};
 use rsp_core::settings::{Profile, Settings};
 use rsp_core::space::{from_m34, to_m34, Offset};
@@ -169,6 +170,34 @@ fn self_recentering(identity: &str) -> bool {
     identity.contains("frame")
 }
 
+/// SteamVR's settings, as the boundary options see them.
+struct SteamSettings<'a>(rsp_openvr::VrSettings<'a>);
+
+impl rsp_core::boundary::Store for SteamSettings<'_> {
+    fn get(&self, k: &Key) -> Option<i32> {
+        if k.is_bool {
+            self.0.get_bool(k.section, k.name).map(i32::from)
+        } else {
+            self.0.get_i32(k.section, k.name)
+        }
+    }
+    fn set(&self, k: &Key, v: i32) -> bool {
+        if k.is_bool {
+            self.0.set_bool(k.section, k.name, v != 0)
+        } else {
+            self.0.set_i32(k.section, k.name, v)
+        }
+    }
+    fn remove(&self, k: &Key) -> bool {
+        self.0.remove_key(k.section, k.name)
+    }
+}
+
+/// A Steam Frame (its cameras option applies).
+fn frame_hmd(identity: &str) -> bool {
+    self_recentering(identity)
+}
+
 /// Headsets without a cable to twist: the Steam Frame, and PC VR
 /// streamed to standalone headsets (Quest, Pico, Vive Focus).
 fn wireless(identity: &str) -> bool {
@@ -201,6 +230,12 @@ pub fn run(
         setup: vr.chaperone_setup().context("IVRChaperoneSetup")?,
         chaperone: vr.chaperone().context("IVRChaperone")?,
     };
+
+    // Optional: without it the boundary options just do nothing.
+    let vr_settings = vr.settings().map(SteamSettings).map_err(|e| {
+        warn!("SteamVR settings unavailable, the boundary options won't work: {e}");
+    });
+    let mut boundary_seen = None;
 
     let dir = Settings::dir().join("steamvr");
     write_files(&dir).context("writing the SteamVR files")?;
@@ -314,6 +349,16 @@ pub fn run(
             }
         }
 
+        // Boundary options: at start, when changed, when the headset is
+        // recognised (SteamVR may also have reset a value meanwhile).
+        if let Ok(store) = &vr_settings {
+            let want = (s.boundary.show, s.boundary.no_cameras, frame_hmd(&identity));
+            if boundary_seen != Some(want) {
+                boundary_seen = Some(want);
+                boundary::apply(store, &mut s.boundary, want.2);
+            }
+        }
+
         let upd = input.update();
         // Diagnostics (tester: grab did nothing with Index controllers on
         // a Steam Frame): what SteamVR says about the grab action.
@@ -392,6 +437,7 @@ pub fn run(
                 headset: &identity,
                 self_recentering: frame.self_recentering,
                 wireless: frame.wireless,
+                steam_frame: frame.self_recentering,
                 update: &updater.state,
                 ovras_settings,
                 ovras_autolaunch,

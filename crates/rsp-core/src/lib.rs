@@ -2,6 +2,7 @@
 //! so all of it is unit tested.
 
 pub mod autoturn;
+pub mod boundary;
 pub mod engine;
 pub mod migrate;
 pub mod settings;
