@@ -834,34 +834,45 @@ fn floor_page(ui: &mut egui::Ui, s: &mut Settings, v: &View, out: &mut Vec<Actio
     boundary_card(ui, s, v);
 }
 
-/// SteamVR's boundary: how visible it is, and (Steam Frame) the cameras.
+/// SteamVR's boundary: turned off altogether, or how visible it is.
 fn boundary_card(ui: &mut egui::Ui, s: &mut Settings, v: &View) {
     let b = &mut s.boundary;
     card(ui, icons::HEADSET, "Boundary", |ui| {
-        ui.horizontal(|ui| {
-            ui.label(body_muted("Show the boundary"));
-            choice(
-                ui,
-                &mut b.show,
-                &[
-                    (Show::Normal, "Normal"),
-                    (Show::Dim, "Dim"),
-                    (Show::Off, "Hidden"),
-                ],
-            );
-        });
-        // The Steam Frame "no cameras when leaving the playspace" option is
-        // hidden: its only setting (driver_cv/enableCompositorRoomView) also
-        // kept the cameras on as the background (owner, 2026-12-01). The
-        // restore logic stays, so anyone who had it on gets it put back.
-        note(ui, "Without the boundary, nothing warns you before you reach a wall. Only hide it in a space you know is clear.");
-        if v.steam_frame {
-            // Seen on a Frame: alpha 0 applied, its own outline still drawn.
-            note(ui, "The Steam Frame draws its own boundary too, which this can't hide. Make the playspace bigger in the Frame's Adjust Playspace instead.");
+        ui.checkbox(
+            &mut b.turned_off,
+            "Turn off the boundary (no boundary lines, no automatic cameras)",
+        );
+        if b.turned_off {
+            // The same switch as SteamVR's Settings > Developer >
+            // Chaperone System. The cameras note only applies to headsets
+            // that force them on outside the playspace (the Steam Frame).
+            let cams = if v.steam_frame {
+                " The cameras only come on when you turn them on in the dashboard."
+            } else {
+                ""
+            };
+            note(ui, &format!("Nothing warns you before you reach a wall now. Only use it in a space you know is clear.{cams}"));
+        } else {
+            ui.horizontal(|ui| {
+                ui.label(body_muted("Show the boundary"));
+                choice(
+                    ui,
+                    &mut b.show,
+                    &[
+                        (Show::Normal, "Normal"),
+                        (Show::Dim, "Dim"),
+                        (Show::Off, "Hidden"),
+                    ],
+                );
+            });
+            if v.steam_frame {
+                // Seen on a Frame: alpha 0 applied, its own outline still drawn.
+                note(ui, "Dim and Hidden don't reach the Steam Frame's own boundary; turn the boundary off above instead.");
+            }
         }
         note(
             ui,
-            "Normal leaves SteamVR alone; switching back puts back what you had.",
+            "This changes SteamVR's settings; switching back puts back what you had.",
         );
     });
 }

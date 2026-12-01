@@ -36,6 +36,16 @@ pub const ROOM_VIEW: Key = Key {
     default: 1,
 };
 
+/// SteamVR's whole boundary system (Settings > Developer > Chaperone
+/// System). Off: no boundary lines, and a Steam Frame no longer forces its
+/// cameras on when you leave the playspace (owner, 2026-12-01).
+pub const DISABLE: Key = Key {
+    section: "steamvr",
+    name: "disableChaperone",
+    is_bool: true,
+    default: 0,
+};
+
 /// Alpha for the "Dim" choice.
 pub const DIM_ALPHA: i32 = 50;
 
@@ -85,10 +95,14 @@ pub struct Remembered {
 pub struct BoundaryCfg {
     pub show: Show,
     /// Steam Frame: don't switch to the cameras when leaving the playspace.
+    /// Hidden in the UI (its only key kept the cameras on); restored if set.
     pub no_cameras: bool,
+    /// Turn SteamVR's boundary system off (steamvr/disableChaperone).
+    pub turned_off: bool,
     /// Tables last (TOML).
     pub alpha: Remembered,
     pub room_view: Remembered,
+    pub disable: Remembered,
 }
 
 /// Bring `key` to `want` (`Some` = the option is on with this value,
@@ -138,6 +152,12 @@ fn restore(store: &dyn Store, key: &Key, orig: i32) {
 /// Apply the user's boundary options. `steam_frame`: the headset is a
 /// Steam Frame (the cameras option means nothing elsewhere).
 pub fn apply(store: &dyn Store, cfg: &mut BoundaryCfg, steam_frame: bool) {
+    sync(
+        store,
+        &DISABLE,
+        cfg.turned_off.then_some(1),
+        &mut cfg.disable,
+    );
     sync(store, &ALPHA, cfg.show.alpha(), &mut cfg.alpha);
     // Wanted but not a Frame (or not known yet): leave the key alone.
     if cfg.no_cameras && !steam_frame {
@@ -206,6 +226,42 @@ mod tests {
             no_cameras,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn turning_the_boundary_off_and_back_on() {
+        let f = Fake::default();
+        let mut c = BoundaryCfg {
+            turned_off: true,
+            ..Default::default()
+        };
+        apply(&f, &mut c, true);
+        assert_eq!(f.entry(&DISABLE), Some(1), "steamvr/disableChaperone set");
+        assert_eq!(c.disable.original, Some(0));
+        apply(&f, &mut c, true);
+        assert_eq!(f.writes(), 1, "nothing rewritten while it stays off");
+        c.turned_off = false;
+        apply(&f, &mut c, true);
+        assert_eq!(
+            f.entry(&DISABLE),
+            None,
+            "back to SteamVR's default, no entry"
+        );
+        assert_eq!(c.disable, Remembered::default());
+    }
+
+    #[test]
+    fn a_boundary_the_user_had_already_turned_off_stays_off() {
+        // Turned off in SteamVR's Developer settings before RSPlayspace.
+        let f = Fake::with(&[(&DISABLE, 1)]);
+        let mut c = BoundaryCfg {
+            turned_off: true,
+            ..Default::default()
+        };
+        apply(&f, &mut c, true);
+        c.turned_off = false;
+        apply(&f, &mut c, true);
+        assert_eq!(f.entry(&DISABLE), Some(1), "their own choice is kept");
     }
 
     #[test]

@@ -195,6 +195,18 @@ impl ChaperoneSetup<'_> {
         }
     }
 
+    /// Working play area width × depth in metres.
+    pub fn working_play_area_size(&self) -> Option<(f32, f32)> {
+        let (mut x, mut z) = (0.0, 0.0);
+        // SAFETY: slot 2; valid out-pointers.
+        unsafe { (self.t().GetWorkingPlayAreaSize)(&mut x, &mut z) }.then_some((x, z))
+    }
+
+    pub fn set_working_play_area_size(&self, x: f32, z: f32) {
+        // SAFETY: slot 8, plain floats.
+        unsafe { (self.t().SetWorkingPlayAreaSize)(x, z) }
+    }
+
     pub fn set_working_bounds(&self, quads: &[HmdQuad_t]) {
         let mut v = quads.to_vec();
         // SAFETY: slot 9; SteamVR copies the buffer during the call.
