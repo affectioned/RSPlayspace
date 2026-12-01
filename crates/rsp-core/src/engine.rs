@@ -31,6 +31,37 @@ pub trait Runtime {
     /// Live collision bounds: each quad's 4 corners, standing space.
     fn live_bounds(&self) -> Vec<[[f32; 3]; 4]>;
     fn force_bounds(&self, on: bool);
+    /// Working-copy collision bounds (quads, standing space).
+    fn working_bounds(&self) -> Vec<[[f32; 3]; 4]>;
+    fn set_working_bounds(&self, quads: &[[[f32; 3]; 4]]);
+    /// Working play area width × depth.
+    fn working_play_area(&self) -> Option<(f32, f32)>;
+    fn set_working_play_area(&self, x: f32, z: f32);
+}
+
+/// Height of the custom play area's wall quads.
+const CUSTOM_WALL_M: f32 = 2.4;
+/// How often the custom area is checked for being reverted by someone else.
+const CUSTOM_CHECK_S: f64 = 1.5;
+
+/// Four wall quads around a `w` × `d` rectangle centred on the standing
+/// origin (the play area centre).
+fn custom_walls(w: f32, d: f32) -> Vec<[[f32; 3]; 4]> {
+    let (hx, hz) = (w / 2.0, d / 2.0);
+    let wall = |a: [f32; 2], b: [f32; 2]| {
+        [
+            [a[0], 0.0, a[1]],
+            [b[0], 0.0, b[1]],
+            [b[0], CUSTOM_WALL_M, b[1]],
+            [a[0], CUSTOM_WALL_M, a[1]],
+        ]
+    };
+    vec![
+        wall([-hx, -hz], [hx, -hz]),
+        wall([hx, -hz], [hx, hz]),
+        wall([hx, hz], [-hx, hz]),
+        wall([-hx, hz], [-hx, -hz]),
+    ]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,6 +221,11 @@ pub struct Engine {
     room_setup: bool,
     floor: Option<FloorFix>,
     bounds_forced: bool,
+    /// The custom play area we want in the working copy (preview-only
+    /// headsets with the option on), and what is in there now.
+    custom_want: Option<(f32, f32)>,
+    custom_put: Option<(f32, f32)>,
+    custom_checked: f64,
     last_now: Option<f64>,
     pub status: Status,
 }
@@ -231,6 +267,9 @@ impl Engine {
             room_setup: false,
             floor: None,
             bounds_forced: false,
+            custom_want: None,
+            custom_put: None,
+            custom_checked: 0.0,
             last_now: None,
             status: Status::default(),
         };
@@ -363,6 +402,7 @@ impl Engine {
             rt.show_preview(false);
             rt.revert();
             self.preview_gone();
+            self.custom_put = None;
             self.grab = None;
         }
         if f.room_setup_committed && self.room_setup {
@@ -490,15 +530,31 @@ impl Engine {
         // preview. With the offset showing, the dashboard opened out of
         // reach (tester). So while it's open, the offset is paused; it
         // comes back when the dashboard closes.
+        // The custom play area (Steam Frame only: elsewhere a commit would
+        // save it) stays up while the dashboard is open, or the boundary
+        // lines and cameras would come back each time. The preview then
+        // carries SteamVR's own zero pose, so the dashboard is in reach.
+        if f.self_recentering && !s.debug.try_saves {
+            self.save_refused = true;
+        }
+        self.custom_want = s.boundary.custom_size().filter(|_| self.save_refused);
+        if let Some(put) = self.custom_put {
+            if f.now - self.custom_checked >= CUSTOM_CHECK_S {
+                self.custom_checked = f.now;
+                if !self.custom_intact(rt, put) {
+                    tracing::info!("custom play area was reverted by someone else: re-applying");
+                    self.applied = None;
+                    self.custom_put = None;
+                }
+            }
+        }
         self.apply(rt, self.save_refused && f.dashboard_open);
         let target = (!self.offset.is_zero()).then_some(self.offset);
         // Not while a recenter is pending: SteamVR just wrote its new
         // centre, and saving now would overwrite it.
         // Headsets that manage their own room (the Steam Frame) undo a
-        // save within milliseconds (seen in the log): don't even try.
-        if f.self_recentering && !s.debug.try_saves {
-            self.save_refused = true;
-        }
+        // save within milliseconds (seen in the log): don't even try
+        // (`save_refused`, set above).
         let settled =
             !self.save_refused && self.resync_at.is_none() && f.now - self.moved_at >= SETTLE_S;
         if target != self.committed && settled && !self.save(rt, target) {
@@ -776,7 +832,17 @@ impl Engine {
         }
     }
 
-    /// Push the offset to SteamVR if it changed.
+    /// Is our custom play area still the working copy's?
+    fn custom_intact(&self, rt: &dyn Runtime, (w, d): (f32, f32)) -> bool {
+        let close = |a: f32, b: f32| (a - b).abs() < 0.01;
+        rt.working_bounds().len() == 4
+            && rt
+                .working_play_area()
+                .is_some_and(|(x, z)| close(x, w) && close(z, d))
+    }
+
+    /// Push the offset (and the custom play area) to SteamVR if either
+    /// changed.
     fn apply(&mut self, rt: &dyn Runtime, hide: bool) {
         let Some(b) = self.base else { return };
         // Preview only: keep the preview up whatever SteamVR's room is
@@ -787,12 +853,16 @@ impl Engine {
             self.committed.unwrap_or(Offset::ZERO)
         };
         let want = (!hide && (self.offset != live || self.grab.is_some())).then_some(self.offset);
-        if want == self.applied {
+        let custom = self.custom_want;
+        if want == self.applied && custom == self.custom_put {
             return;
         }
         let now = self.last_now.unwrap_or(0.0);
         self.preview_gone();
         self.applied_at = now;
+        if self.custom_put.is_some() && custom.is_none() {
+            rt.revert(); // takes the custom bounds back out
+        }
         match want {
             Some(o) => {
                 let (st, se) = space::zero_poses(&b.standing, &b.seated, &o);
@@ -812,6 +882,13 @@ impl Engine {
                 rt.revert();
             }
         }
+        if let Some((w, d)) = custom {
+            rt.set_working_bounds(&custom_walls(w, d));
+            rt.set_working_play_area(w, d);
+            rt.show_preview(true);
+            self.custom_checked = now;
+        }
+        self.custom_put = custom;
         self.applied = want;
     }
 
@@ -840,6 +917,8 @@ mod tests {
         commits: RefCell<u32>,
         garbage: RefCell<bool>,
         undo_saves: RefCell<bool>,
+        bounds: RefCell<Vec<[[f32; 3]; 4]>>,
+        area: RefCell<Option<(f32, f32)>>,
     }
 
     impl Fake {
@@ -881,6 +960,8 @@ mod tests {
         }
         fn revert(&self) {
             *self.working.borrow_mut() = *self.live.borrow();
+            self.bounds.borrow_mut().clear();
+            *self.area.borrow_mut() = Some((3.0, 3.0));
         }
         fn commit_live(&self) -> bool {
             if *self.undo_saves.borrow() {
@@ -895,6 +976,18 @@ mod tests {
             Vec::new()
         }
         fn force_bounds(&self, _: bool) {}
+        fn working_bounds(&self) -> Vec<[[f32; 3]; 4]> {
+            self.bounds.borrow().clone()
+        }
+        fn set_working_bounds(&self, q: &[[[f32; 3]; 4]]) {
+            *self.bounds.borrow_mut() = q.to_vec();
+        }
+        fn working_play_area(&self) -> Option<(f32, f32)> {
+            Some(self.area.borrow().unwrap_or((3.0, 3.0)))
+        }
+        fn set_working_play_area(&self, x: f32, z: f32) {
+            *self.area.borrow_mut() = Some((x, z));
+        }
     }
 
     fn base() -> Affine3A {
@@ -1776,6 +1869,194 @@ mod tests {
         e.undo_floor(&rt, &mut s);
         assert!((e.offset.pos[1] - start.pos[1]).abs() < 1e-5);
         assert!(s.floor.last_fix.is_none());
+    }
+
+    fn on_frame(now: f64) -> Frame {
+        Frame {
+            self_recentering: true,
+            ..frame(now)
+        }
+    }
+
+    fn custom_settings() -> Settings {
+        let mut s = settings();
+        s.boundary.custom_area = true;
+        s.boundary.size_x_m = 12.0;
+        s.boundary.size_z_m = 8.0;
+        s
+    }
+
+    fn has_custom(rt: &Fake) -> bool {
+        let b = rt.bounds.borrow();
+        b.len() == 4
+            && *rt.area.borrow() == Some((12.0, 8.0))
+            && b.iter().all(|q| {
+                q.iter()
+                    .all(|c| c[0].abs() <= 6.0 + 1e-4 && c[2].abs() <= 4.0 + 1e-4)
+            })
+            && b.iter().flatten().any(|c| (c[1] - 2.4).abs() < 1e-4)
+    }
+
+    #[test]
+    fn a_custom_area_shows_even_with_a_zero_offset() {
+        let rt = Fake::new(base());
+        let mut s = custom_settings();
+        let mut e = Engine::new(&rt, Offset::ZERO, None);
+        for k in 0..3 {
+            e.tick(&rt, &mut s, &on_frame(k as f64 * 0.1));
+        }
+        assert!(e.preview_only());
+        assert!(*rt.preview.borrow() && has_custom(&rt));
+        assert!(rt.working.borrow().0.abs_diff_eq(base(), 1e-5));
+        assert_eq!(*rt.commits.borrow(), 0, "never saved");
+    }
+
+    #[test]
+    fn dragging_and_turning_keep_the_custom_area() {
+        let rt = Fake::new(base());
+        let mut s = custom_settings();
+        let mut e = Engine::new(&rt, Offset::ZERO, None);
+        e.tick(&rt, &mut s, &on_frame(0.0));
+        let hand = |x: f32, held: bool, now: f64| Frame {
+            self_recentering: true,
+            ..grab_frame(now, at(x, 1.0, 0.0), held)
+        };
+        e.tick(&rt, &mut s, &hand(0.0, true, 0.1));
+        e.tick(&rt, &mut s, &hand(0.5, true, 0.2));
+        assert!(!e.offset.is_zero());
+        assert!(has_custom(&rt));
+        assert!(!rt.working.borrow().0.abs_diff_eq(base(), 1e-3), "moved");
+        e.tick(
+            &rt,
+            &mut s,
+            &Frame {
+                snap: 1,
+                ..on_frame(0.3)
+            },
+        );
+        for k in 0..20 {
+            e.tick(&rt, &mut s, &on_frame(0.4 + k as f64 * 0.1));
+        }
+        assert!(has_custom(&rt) && *rt.preview.borrow());
+        // Back to zero: the area stays, the plain room is shown.
+        e.reset_offset();
+        e.tick(&rt, &mut s, &on_frame(3.0));
+        assert!(e.offset.is_zero() && has_custom(&rt) && *rt.preview.borrow());
+        assert!(rt.working.borrow().0.abs_diff_eq(base(), 1e-5));
+    }
+
+    #[test]
+    fn the_custom_area_stays_up_with_the_dashboard_open() {
+        let rt = Fake::new(base());
+        let mut s = custom_settings();
+        let off = Offset {
+            pos: [0.4, 0.0, -1.0],
+            yaw: 0.0,
+        };
+        let mut e = Engine::new(&rt, off, None);
+        for k in 0..3 {
+            e.tick(&rt, &mut s, &on_frame(k as f64 * 0.1));
+        }
+        e.tick(
+            &rt,
+            &mut s,
+            &Frame {
+                dashboard_open: true,
+                ..on_frame(0.5)
+            },
+        );
+        // The offset pauses (dashboard in reach), the big area stays.
+        assert!(*rt.preview.borrow() && has_custom(&rt));
+        assert!(rt.working.borrow().0.abs_diff_eq(base(), 1e-5));
+        e.tick(&rt, &mut s, &on_frame(0.6));
+        assert!(has_custom(&rt));
+        assert!(!rt.working.borrow().0.abs_diff_eq(base(), 1e-3));
+    }
+
+    #[test]
+    fn turning_the_custom_area_off_restores_the_room() {
+        let rt = Fake::new(base());
+        let mut s = custom_settings();
+        let mut e = Engine::new(&rt, Offset::ZERO, None);
+        e.tick(&rt, &mut s, &on_frame(0.0));
+        assert!(has_custom(&rt));
+        s.boundary.custom_area = false;
+        e.tick(&rt, &mut s, &on_frame(0.1));
+        assert!(!*rt.preview.borrow());
+        assert!(rt.bounds.borrow().is_empty());
+        // With an offset showing, the bounds go but the move stays.
+        let off = Offset {
+            pos: [0.4, 0.0, -1.0],
+            yaw: 0.0,
+        };
+        let rt = Fake::new(base());
+        s.boundary.custom_area = true;
+        let mut e = Engine::new(&rt, off, None);
+        e.tick(&rt, &mut s, &on_frame(0.0));
+        assert!(has_custom(&rt));
+        s.boundary.custom_area = false;
+        e.tick(&rt, &mut s, &on_frame(0.1));
+        assert!(*rt.preview.borrow() && rt.bounds.borrow().is_empty());
+        assert!(!rt.working.borrow().0.abs_diff_eq(base(), 1e-3));
+    }
+
+    #[test]
+    fn a_reverted_custom_area_comes_back_within_two_seconds() {
+        let rt = Fake::new(base());
+        let mut s = custom_settings();
+        let off = Offset {
+            pos: [0.4, 0.0, -1.0],
+            yaw: 0.0,
+        };
+        let mut e = Engine::new(&rt, off, None);
+        e.tick(&rt, &mut s, &on_frame(0.0));
+        let moved = *rt.working.borrow();
+        // Another app (SpaceSync) reverts the working copy.
+        rt.revert();
+        let mut back = None;
+        for k in 1..=25 {
+            e.tick(&rt, &mut s, &on_frame(k as f64 * 0.1));
+            if has_custom(&rt) {
+                back = Some(k as f64 * 0.1);
+                break;
+            }
+        }
+        assert!(back.is_some_and(|t| t <= 2.0), "{back:?}");
+        assert!(rt.working.borrow().0.abs_diff_eq(moved.0, 1e-5));
+        assert!(*rt.preview.borrow());
+        assert_eq!(*rt.commits.borrow(), 0);
+    }
+
+    #[test]
+    fn the_custom_area_is_never_applied_where_saves_work() {
+        let rt = Fake::new(base());
+        let mut s = custom_settings();
+        let mut e = Engine::new(&rt, Offset::ZERO, None);
+        for k in 0..40 {
+            e.tick(&rt, &mut s, &frame(k as f64 * 0.1));
+        }
+        assert!(!e.preview_only());
+        assert!(rt.bounds.borrow().is_empty() && !*rt.preview.borrow());
+    }
+
+    #[test]
+    fn a_room_setup_in_progress_is_left_alone() {
+        let rt = Fake::new(base());
+        let mut s = custom_settings();
+        let mut e = Engine::new(&rt, Offset::ZERO, None);
+        e.tick(&rt, &mut s, &on_frame(0.0));
+        e.tick(
+            &rt,
+            &mut s,
+            &Frame {
+                room_setup_started: true,
+                ..on_frame(0.1)
+            },
+        );
+        for k in 0..40 {
+            e.tick(&rt, &mut s, &on_frame(0.2 + k as f64 * 0.1));
+        }
+        assert!(rt.bounds.borrow().is_empty() && !*rt.preview.borrow());
     }
 
     #[test]

@@ -90,7 +90,12 @@ pub struct Remembered {
     pub ours: Option<i32>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// Custom play area size limits and step, in metres.
+pub const AREA_MIN_M: f32 = 2.0;
+pub const AREA_MAX_M: f32 = 50.0;
+pub const AREA_STEP_M: f32 = 0.5;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BoundaryCfg {
     pub show: Show,
@@ -99,10 +104,49 @@ pub struct BoundaryCfg {
     pub no_cameras: bool,
     /// Turn SteamVR's boundary system off (steamvr/disableChaperone).
     pub turned_off: bool,
+    /// Steam Frame (preview only): preview a bigger play area than the
+    /// real one, so the headset's own boundary lines and automatic
+    /// cameras are pushed out to that size. Never saved to the room setup.
+    pub custom_area: bool,
+    /// Its width (x) and depth (z) in metres.
+    pub size_x_m: f32,
+    pub size_z_m: f32,
     /// Tables last (TOML).
     pub alpha: Remembered,
     pub room_view: Remembered,
     pub disable: Remembered,
+}
+
+impl Default for BoundaryCfg {
+    fn default() -> Self {
+        BoundaryCfg {
+            show: Show::default(),
+            no_cameras: false,
+            turned_off: false,
+            custom_area: false,
+            size_x_m: 10.0,
+            size_z_m: 10.0,
+            alpha: Remembered::default(),
+            room_view: Remembered::default(),
+            disable: Remembered::default(),
+        }
+    }
+}
+
+impl BoundaryCfg {
+    /// The custom play area (width, depth) when it is on, clamped to the
+    /// allowed range (a hand-edited file can't ask for nonsense).
+    pub fn custom_size(&self) -> Option<(f32, f32)> {
+        let fix = |v: f32| {
+            if v.is_finite() {
+                v.clamp(AREA_MIN_M, AREA_MAX_M)
+            } else {
+                10.0
+            }
+        };
+        self.custom_area
+            .then(|| (fix(self.size_x_m), fix(self.size_z_m)))
+    }
 }
 
 /// Bring `key` to `want` (`Some` = the option is on with this value,
@@ -175,6 +219,24 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::collections::HashMap;
+
+    #[test]
+    fn the_custom_area_is_off_by_default_and_old_files_load() {
+        let old: BoundaryCfg = toml::from_str(
+            "turned_off = true
+",
+        )
+        .unwrap();
+        assert!(old.turned_off && !old.custom_area);
+        assert_eq!(old.custom_size(), None);
+        let c = BoundaryCfg {
+            custom_area: true,
+            size_x_m: 500.0,
+            size_z_m: f32::NAN,
+            ..Default::default()
+        };
+        assert_eq!(c.custom_size(), Some((AREA_MAX_M, 10.0)));
+    }
 
     /// A fake SteamVR: defaults plus the user's entries.
     #[derive(Default)]

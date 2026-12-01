@@ -91,6 +91,28 @@ impl Runtime for Steam<'_> {
     fn force_bounds(&self, on: bool) {
         self.chaperone.force_bounds_visible(on);
     }
+    fn working_bounds(&self) -> Vec<[[f32; 3]; 4]> {
+        self.setup
+            .working_bounds()
+            .iter()
+            .map(|q| q.vCorners.map(|c| c.v))
+            .collect()
+    }
+    fn set_working_bounds(&self, quads: &[[[f32; 3]; 4]]) {
+        let q: Vec<_> = quads
+            .iter()
+            .map(|q| rsp_openvr::sys::HmdQuad_t {
+                vCorners: q.map(|v| rsp_openvr::sys::HmdVector3_t { v }),
+            })
+            .collect();
+        self.setup.set_working_bounds(&q);
+    }
+    fn working_play_area(&self) -> Option<(f32, f32)> {
+        self.setup.working_play_area_size()
+    }
+    fn set_working_play_area(&self, x: f32, z: f32) {
+        self.setup.set_working_play_area_size(x, z);
+    }
 }
 
 /// The manifest's key for the program path on this OS. SteamVR on ARM

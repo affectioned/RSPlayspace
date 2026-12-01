@@ -5,7 +5,7 @@
 
 use crate::update::{self, Install, Mode, Release};
 use egui::{Color32, RichText};
-use rsp_core::boundary::Show;
+use rsp_core::boundary::{Show, AREA_MAX_M, AREA_MIN_M, AREA_STEP_M};
 use rsp_core::engine::{Side, Status};
 use rsp_core::settings::{OnRecenter, Pivot, Settings, TurnStyle};
 use rsp_core::space::{wrap, Offset};
@@ -871,6 +871,35 @@ fn boundary_card(ui: &mut egui::Ui, s: &mut Settings, v: &View) {
             ui,
             "This changes SteamVR's settings; switching back puts back what you had.",
         );
+        // Only where moves are previews: elsewhere the preview would be
+        // saved into the room setup.
+        if v.steam_frame && v.preview_only {
+            ui.add_space(6.0);
+            ui.checkbox(&mut b.custom_area, "Use a bigger play area (preview only)");
+            if b.custom_area {
+                let (lo, hi, step) = (AREA_MIN_M, AREA_MAX_M, AREA_STEP_M as f64);
+                slider_row(
+                    ui,
+                    "Width",
+                    egui::Slider::new(&mut b.size_x_m, lo..=hi)
+                        .step_by(step)
+                        .fixed_decimals(1)
+                        .suffix(" m"),
+                );
+                slider_row(
+                    ui,
+                    "Depth",
+                    egui::Slider::new(&mut b.size_z_m, lo..=hi)
+                        .step_by(step)
+                        .fixed_decimals(1)
+                        .suffix(" m"),
+                );
+            }
+            note(
+                ui,
+                "Pushes the Steam Frame's boundary lines and automatic cameras out to this size. Your real room setup isn't changed. Nothing warns you about walls inside it.",
+            );
+        }
     });
 }
 

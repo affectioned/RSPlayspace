@@ -85,6 +85,17 @@ OVR Advanced Settings is a big settings suite, and I only used it to move my pla
   boundary or the cameras nothing warns you before a wall, so use it in a
   space you know is clear. If the cameras still come on after turning it
   on, restart SteamVR once
+- **Bigger play area** (Floor tab › Boundary; Steam Frame, where moves are
+  previews): *Use a bigger play area (preview only)* with a width and depth
+  (2 to 50 m, default 10 × 10). The Frame draws its own boundary lines and
+  switches to its cameras outside the playspace and has no setting for
+  either; previewing a bigger play area in SteamVR's working copy (four
+  2.4 m walls centred on the play area plus the play area size, together
+  with your offset) pushes both out. It is never saved: your room setup
+  isn't changed, and it is gone when RSPlayspace exits. It stays up while the
+  dashboard is open (the offset still pauses so the dashboard is in reach)
+  and is put back within about two seconds if another app reverts SteamVR's
+  working copy. Nothing warns you about walls inside it Asked Valve for a real setting: [SteamVR-for-Linux#1104](https://github.com/ValveSoftware/SteamVR-for-Linux/issues/1104).
 - **Cable counter:** how many turns you've physically made
 - **Profiles:** save offsets by name; optionally put the last one back at
   start
