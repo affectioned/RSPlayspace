@@ -1233,16 +1233,21 @@ mod tests {
                 {{"name":"RSPlayspace-v9.0.0-linux-x64.tar.gz","browser_download_url":"{DL}/v9.0.0/RSPlayspace-v9.0.0-linux-x64.tar.gz"}},
                 {{"name":"RSPlayspace-v9.0.0-linux-x64.tar.gz.sha256","browser_download_url":"{DL}/v9.0.0/RSPlayspace-v9.0.0-linux-x64.tar.gz.sha256"}},
                 {{"name":"RSPlayspace-v9.0.0-linux-x64.sha256","browser_download_url":"{DL}/v9.0.0/RSPlayspace-v9.0.0-linux-x64.sha256"}},
-                {{"name":"RSPlayspace-v9.0.0-linux-x64","browser_download_url":"{DL}/v9.0.0/RSPlayspace-v9.0.0-linux-x64"}}]}}]"#
+                {{"name":"RSPlayspace-v9.0.0-linux-x64","browser_download_url":"{DL}/v9.0.0/RSPlayspace-v9.0.0-linux-x64"}},
+                {{"name":"RSPlayspace-v9.0.0-linux-arm64.sha256","browser_download_url":"{DL}/v9.0.0/RSPlayspace-v9.0.0-linux-arm64.sha256"}},
+                {{"name":"RSPlayspace-v9.0.0-linux-arm64","browser_download_url":"{DL}/v9.0.0/RSPlayspace-v9.0.0-linux-arm64"}}]}}]"#
         );
+        // This CPU's Linux build: -linux-x64 on x86_64, -linux-arm64 on ARM
+        // (the Steam Frame), never the other one.
+        let suffix = Os::Linux.program_suffix();
         let l = newest_for(Os::Linux, &list, "1.0.0", false).unwrap();
         assert_eq!(
             l.exe_url.as_deref(),
-            Some(&*format!("{DL}/v9.0.0/RSPlayspace-v9.0.0-linux-x64"))
+            Some(&*format!("{DL}/v9.0.0/RSPlayspace-v9.0.0{suffix}"))
         );
         assert_eq!(
             l.sha_url.as_deref(),
-            Some(&*format!("{DL}/v9.0.0/RSPlayspace-v9.0.0-linux-x64.sha256"))
+            Some(&*format!("{DL}/v9.0.0/RSPlayspace-v9.0.0{suffix}.sha256"))
         );
         let w = newest_for(Os::Windows, &list, "1.0.0", false).unwrap();
         assert!(w.exe_url.unwrap().ends_with("-windows-x64.exe"));
