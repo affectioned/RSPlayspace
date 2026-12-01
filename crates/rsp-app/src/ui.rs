@@ -852,7 +852,8 @@ fn boundary_card(ui: &mut egui::Ui, s: &mut Settings, v: &View) {
                 ""
             };
             note(ui, &format!("Nothing warns you before you reach a wall now. Only use it in a space you know is clear.{cams}"));
-        } else {
+        } else if !v.steam_frame {
+            // Not on a Frame: it ignores SteamVR's boundary opacity.
             ui.horizontal(|ui| {
                 ui.label(body_muted("Show the boundary"));
                 choice(
@@ -865,10 +866,6 @@ fn boundary_card(ui: &mut egui::Ui, s: &mut Settings, v: &View) {
                     ],
                 );
             });
-            if v.steam_frame {
-                // Seen on a Frame: alpha 0 applied, its own outline still drawn.
-                note(ui, "Dim and Hidden don't reach the Steam Frame's own boundary; turn the boundary off above instead.");
-            }
         }
         note(
             ui,

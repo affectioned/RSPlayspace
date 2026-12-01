@@ -352,10 +352,22 @@ pub fn run(
         // Boundary options: at start, when changed, when the headset is
         // recognised (SteamVR may also have reset a value meanwhile).
         if let Ok(store) = &vr_settings {
-            let want = (s.boundary.show, s.boundary.no_cameras, frame_hmd(&identity));
+            // Every option the user can change belongs in here: the "turn
+            // off" switch was missing, so ticking it did nothing until a
+            // restart (owner, Steam Frame).
+            let b = &s.boundary;
+            let want = (b.show, b.no_cameras, b.turned_off, frame_hmd(&identity));
             if boundary_seen != Some(want) {
                 boundary_seen = Some(want);
-                boundary::apply(store, &mut s.boundary, want.2);
+                boundary::apply(store, &mut s.boundary, want.3);
+                use rsp_core::boundary::{Store, ALPHA, DISABLE};
+                info!(
+                    "boundary: turned off {}, show {:?} -> SteamVR disableChaperone {:?}, opacity {:?}",
+                    s.boundary.turned_off,
+                    s.boundary.show,
+                    store.get(&DISABLE),
+                    store.get(&ALPHA)
+                );
             }
         }
 

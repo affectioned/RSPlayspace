@@ -158,7 +158,10 @@ pub fn apply(store: &dyn Store, cfg: &mut BoundaryCfg, steam_frame: bool) {
         cfg.turned_off.then_some(1),
         &mut cfg.disable,
     );
-    sync(store, &ALPHA, cfg.show.alpha(), &mut cfg.alpha);
+    // The Steam Frame draws its own boundary; SteamVR's opacity does
+    // nothing there (tested), so give the user's value back.
+    let alpha = if steam_frame { None } else { cfg.show.alpha() };
+    sync(store, &ALPHA, alpha, &mut cfg.alpha);
     // Wanted but not a Frame (or not known yet): leave the key alone.
     if cfg.no_cameras && !steam_frame {
         return;
@@ -226,6 +229,22 @@ mod tests {
             no_cameras,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_steam_frame_gets_its_opacity_back() {
+        // Hidden was chosen before we knew the Frame ignores it.
+        let f = Fake::default();
+        let mut c = cfg(Show::Off, false);
+        apply(&f, &mut c, false);
+        assert_eq!(f.entry(&ALPHA), Some(0));
+        apply(&f, &mut c, true);
+        assert_eq!(f.entry(&ALPHA), None, "opacity back to SteamVR's default");
+        assert_eq!(
+            c.show,
+            Show::Off,
+            "the choice itself is kept for other headsets"
+        );
     }
 
     #[test]
