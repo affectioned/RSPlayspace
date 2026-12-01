@@ -153,6 +153,53 @@ jobs:
             "dist/$name.tar.gz" "dist/$name.tar.gz.sha256" \
             "dist/$name" "dist/$name.sha256" --clobber
 
+  linux-arm64:
+    # The Steam Frame build (SteamOS, aarch64), joining the same release.
+    # No bundled libopenvr_api.so: SteamVR on ARM ships its own in
+    # bin/linuxarm64, which RSPlayspace loads (seen on a Frame).
+    name: Linux arm64 assets
+    needs: github
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Build
+        run: |
+          export RSP_VERSION="${GITHUB_REF_NAME#v}"
+          export RSP_COMMIT="${GITHUB_SHA::7}"
+          if [ -f "docs/releases/${GITHUB_REF_NAME}.md" ]; then
+            export RSP_NOTES="$(cat "docs/releases/${GITHUB_REF_NAME}.md")"
+          fi
+          cargo build --release --locked -p rsp-app
+
+      - name: Package
+        run: |
+          name="RSPlayspace-${GITHUB_REF_NAME}-linux-arm64"
+          mkdir -p "stage/$name" dist
+          cp target/release/rsplayspace README.md LICENSE-MIT LICENSE-APACHE "stage/$name/"
+          chmod +x "stage/$name/rsplayspace"
+          tar -C stage -czf "dist/$name.tar.gz" "$name"
+          cp "stage/$name/rsplayspace" "dist/$name"
+          cd dist
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          sha256sum "$name" > "$name.sha256"
+          file "$name"
+          ls -l
+
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name="RSPlayspace-${GITHUB_REF_NAME}-linux-arm64"
+          gh release upload "$GITHUB_REF_NAME"             "dist/$name.tar.gz" "dist/$name.tar.gz.sha256"             "dist/$name" "dist/$name.sha256" --clobber
+
   steam:
     # Off until the Steam app exists. To turn on: set the repository
     # variable STEAM_ENABLED=true plus STEAM_APP_ID, and the secrets

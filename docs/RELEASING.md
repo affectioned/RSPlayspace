@@ -51,7 +51,14 @@
    - `RSPlayspace-<tag>-linux-x64` (+ `.sha256`): the bare binary the Linux
      updater downloads. Its name must end in exactly `-linux-x64`: the
      updater picks assets by suffix (`-windows-x64.exe` on Windows,
-     `-linux-x64` on Linux, plus `.sha256`).
+     `-linux-x64` on x86_64 Linux, `-linux-arm64` on ARM, plus `.sha256`).
+
+   The `linux-arm64` job (GitHub's `ubuntu-24.04-arm` runner, also `needs:
+   github`) adds the Steam Frame build the same way: `RSPlayspace-<tag>-linux-arm64.tar.gz`
+   and the bare `RSPlayspace-<tag>-linux-arm64`, each with a `.sha256`. No
+   `libopenvr_api.so` in it: SteamVR on ARM ships its own in
+   `bin/linuxarm64`, which RSPlayspace loads. The ARM updater also checks
+   the ELF's CPU type, so an x86 binary is never swapped in.
 
    If the Linux job fails, the Windows release is already out; fix and
    re-run just that job from the Actions page (`--clobber` replaces any
