@@ -838,10 +838,14 @@ fn floor_page(ui: &mut egui::Ui, s: &mut Settings, v: &View, out: &mut Vec<Actio
 fn boundary_card(ui: &mut egui::Ui, s: &mut Settings, v: &View) {
     let b = &mut s.boundary;
     card(ui, icons::HEADSET, "Boundary", |ui| {
-        ui.checkbox(
-            &mut b.turned_off,
-            "Turn off the boundary (no boundary lines, no automatic cameras)",
-        );
+        // "No automatic cameras" is only true where leaving the playspace
+        // turns the cameras on (the Steam Frame).
+        let label = if v.steam_frame {
+            "Turn off the boundary (no boundary lines, no automatic cameras)"
+        } else {
+            "Turn off the boundary"
+        };
+        ui.checkbox(&mut b.turned_off, label);
         if b.turned_off {
             // The same switch as SteamVR's Settings > Developer >
             // Chaperone System. The cameras note only applies to headsets
