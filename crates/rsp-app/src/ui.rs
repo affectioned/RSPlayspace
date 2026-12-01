@@ -643,6 +643,12 @@ fn status_line(v: &View) -> (Color32, String) {
     if st.room_setup {
         return (FG_MUTED, "Room setup is running: paused".into());
     }
+    if st.streaming {
+        return (
+            FG_MUTED,
+            "Paused while you stream from a PC (RSPlayspace on the PC is in charge)".into(),
+        );
+    }
     if !st.ready {
         return (FG_MUTED, "Waiting for SteamVR's room setup…".into());
     }

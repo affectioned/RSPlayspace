@@ -215,6 +215,70 @@ impl rsp_core::boundary::Store for SteamSettings<'_> {
     }
 }
 
+/// Is this headset streaming a PC's SteamVR? On a Steam Frame, Steam
+/// Link runs as `vrlink` inside the headset's own SteamVR, which keeps
+/// running (and so does this copy of RSPlayspace). Checked once a second.
+struct StreamCheck {
+    at: Option<Instant>,
+    on: bool,
+}
+
+impl StreamCheck {
+    fn new() -> Self {
+        StreamCheck {
+            at: None,
+            on: false,
+        }
+    }
+
+    fn check(&mut self) -> bool {
+        if self
+            .at
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+        {
+            self.at = Some(Instant::now());
+            let on = pc_stream_running();
+            if on != self.on {
+                tracing::info!("streaming from a PC: {on}");
+            }
+            self.on = on;
+        }
+        self.on
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn pc_stream_running() -> bool {
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    dir.flatten().any(|p| {
+        std::fs::read_to_string(p.path().join("comm")).is_ok_and(|c| is_stream_process(c.trim()))
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pc_stream_running() -> bool {
+    false
+}
+
+/// Steam Link's processes on a Steam Frame (`vrlink`, and its
+/// `vrlinkrunthread` the kernel names after the thread).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_stream_process(comm: &str) -> bool {
+    comm == "vrlink" || comm.starts_with("vrlinkrun")
+}
+
+/// The dashboard tab's name. The copy running on the headset itself
+/// (ARM Linux: the Steam Frame) says so: while you stream from a PC, the
+/// headset's own dashboard tabs show next to the PC's, and two plain
+/// "RSPlayspace" tabs couldn't be told apart (tester).
+const TAB_NAME: &str = if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+    "RSPlayspace (headset)"
+} else {
+    "RSPlayspace"
+};
+
 /// A Steam Frame (its cameras option applies).
 fn frame_hmd(identity: &str) -> bool {
     self_recentering(identity)
@@ -280,7 +344,7 @@ pub fn run(
     let gpu = Gpu::for_steamvr(&vr)?;
     let mut panel = Panel::new(&gpu, DASH_PX, DASH_PPP, true)?;
     let (dash, thumb) = overlay
-        .create_dashboard(DASH_KEY, "RSPlayspace")
+        .create_dashboard(DASH_KEY, TAB_NAME)
         .context("creating the dashboard tab")?;
     let pts = panel.points();
     overlay.set_width(dash, 2.4)?;
@@ -298,6 +362,7 @@ pub fn run(
         Offset::ZERO
     };
     let mut engine = Engine::new(&steam, start_offset, s.offsets.room.take());
+    let mut stream = StreamCheck::new();
     if let Some(n) = note {
         engine.status.note = n;
     }
@@ -427,6 +492,7 @@ pub fn run(
             zero_pose_reset: ev.zero_pose_reset,
             room_setup_started: ev.room_setup_started,
             room_setup_committed: ev.room_setup_committed,
+            streaming: stream.check(),
             dashboard_open,
             self_recentering: self_recentering(&identity),
             wireless: wireless(&identity),
@@ -633,6 +699,14 @@ fn wait_for_frame(system: &rsp_openvr::System, last: &mut u64) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn steam_links_processes_are_recognised() {
+        assert!(super::is_stream_process("vrlink"));
+        assert!(super::is_stream_process("vrlinkrunthread"));
+        assert!(!super::is_stream_process("vrserver"));
+        assert!(!super::is_stream_process("rsplayspace"));
+    }
+
     #[test]
     fn spots_self_recentering_headsets() {
         assert!(super::self_recentering("steam frame valve"));

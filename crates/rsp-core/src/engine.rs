@@ -132,6 +132,10 @@ pub struct Frame {
     pub zero_pose_reset: bool,
     pub room_setup_started: bool,
     pub room_setup_committed: bool,
+    /// This headset is streaming a PC's SteamVR (Steam Link on a Steam
+    /// Frame). The headset's own SteamVR keeps running underneath, and
+    /// with it this copy of RSPlayspace.
+    pub streaming: bool,
     pub dashboard_open: bool,
     /// The headset recenters by itself (Steam Frame and friends).
     pub self_recentering: bool,
@@ -146,6 +150,9 @@ pub struct Status {
     pub ready: bool,
     /// SteamVR room setup is running; everything is paused.
     pub room_setup: bool,
+    /// Streaming from a PC; everything is paused (the PC's RSPlayspace
+    /// is in charge).
+    pub streaming: bool,
     pub grabbing: Option<Side>,
     /// Physical turns since start (cable twist).
     pub turns: f32,
@@ -219,6 +226,7 @@ pub struct Engine {
     autoturn: AutoTurn,
     resync_at: Option<f64>,
     room_setup: bool,
+    streaming: bool,
     floor: Option<FloorFix>,
     bounds_forced: bool,
     /// The custom play area we want in the working copy (preview-only
@@ -265,6 +273,7 @@ impl Engine {
             autoturn: AutoTurn::default(),
             resync_at: None,
             room_setup: false,
+            streaming: false,
             floor: None,
             bounds_forced: false,
             custom_want: None,
@@ -413,6 +422,36 @@ impl Engine {
         }
         self.status.room_setup = self.room_setup;
         if self.room_setup {
+            return;
+        }
+
+        // ── Streaming from a PC: the PC's SteamVR, and the RSPlayspace
+        // there, drive the room. Acting here as well moved the player
+        // twice (clipping, jumpy drags) and shifted the PC's overlays
+        // (tester, Steam Frame + Steam Link). Hands off until it ends;
+        // the offset is kept and comes back afterwards.
+        if f.streaming != self.streaming {
+            self.streaming = f.streaming;
+            if f.streaming {
+                tracing::info!("streaming from a PC: pausing");
+                self.save(rt, None);
+                rt.show_preview(false);
+                rt.revert();
+                self.preview_gone();
+                self.custom_put = None;
+                self.grab = None;
+                self.resync_at = None;
+                if self.bounds_forced {
+                    rt.force_bounds(false);
+                    self.bounds_forced = false;
+                }
+            } else {
+                tracing::info!("streaming ended: picking up again");
+                self.base = None;
+            }
+        }
+        self.status.streaming = self.streaming;
+        if self.streaming {
             return;
         }
         if self.base.is_none() && !self.read_base(rt) {
@@ -1387,6 +1426,41 @@ mod tests {
         );
         assert!(e.offset.is_zero());
         assert!(e.base.unwrap().standing.abs_diff_eq(new_room, 1e-6));
+    }
+
+    #[test]
+    fn streaming_from_a_pc_pauses_and_keeps_the_offset() {
+        let rt = Fake::new(base());
+        let mut s = settings();
+        let off = Offset {
+            pos: [0.5, 0.0, 0.0],
+            yaw: 0.0,
+        };
+        let mut e = Engine::new(&rt, off, None);
+        e.tick(&rt, &mut s, &frame(0.0));
+        assert!(*rt.preview.borrow());
+        let streaming = |t: f64| Frame {
+            streaming: true,
+            ..frame(t)
+        };
+        e.tick(&rt, &mut s, &streaming(0.1));
+        assert!(!*rt.preview.borrow() && e.status.streaming);
+        // Grabs do nothing meanwhile (the PC's copy handles them).
+        let g = |t: f64, z: f32, held: bool| Frame {
+            streaming: true,
+            ..grab_frame(t, at(0.0, 1.0, z), held)
+        };
+        e.tick(&rt, &mut s, &g(0.2, 0.0, true));
+        e.tick(&rt, &mut s, &g(0.3, 1.0, true));
+        e.tick(&rt, &mut s, &g(0.4, 1.0, false));
+        assert!(!*rt.preview.borrow());
+        assert_eq!(e.offset, off);
+        // Back on the headset: the offset comes back.
+        e.tick(&rt, &mut s, &frame(0.5));
+        assert!(!e.status.streaming);
+        assert_eq!(e.offset, off);
+        // Shown again: previewed, or (headsets that keep saves) saved.
+        assert!(*rt.preview.borrow() || e.committed == Some(off));
     }
 
     #[test]
