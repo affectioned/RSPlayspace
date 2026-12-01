@@ -38,6 +38,11 @@ Alternative to **OVR Advanced Settings** · Free · Windows · SteamVR · MIT OR
 - The Steam Frame and other inside-out headsets recenter on their own
 - RSPlayspace keeps your offset through that
 
+**Boundary**
+
+- Turn SteamVR's boundary off, or dim or hide it
+- On the Steam Frame: stop the cameras turning on by themselves, or push the boundary lines out
+
 > Coming from OVR Advanced Settings? Your settings and saved offsets come over on first start, and RSPlayspace can turn OVRAS's autostart off so the two don't fight.
 
 ## Screenshots
