@@ -855,6 +855,10 @@ fn boundary_card(ui: &mut egui::Ui, s: &mut Settings, v: &View) {
         // kept the cameras on as the background (owner, 2026-12-01). The
         // restore logic stays, so anyone who had it on gets it put back.
         note(ui, "Without the boundary, nothing warns you before you reach a wall. Only hide it in a space you know is clear.");
+        if v.steam_frame {
+            // Seen on a Frame: alpha 0 applied, its own outline still drawn.
+            note(ui, "The Steam Frame draws its own boundary too, which this can't hide. Make the playspace bigger in the Frame's Adjust Playspace instead.");
+        }
         note(
             ui,
             "Normal leaves SteamVR alone; switching back puts back what you had.",
