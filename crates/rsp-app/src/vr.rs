@@ -161,9 +161,11 @@ fn register(vr: &OpenVr, dir: &Path, actions: &Path) {
     };
     let doc = manifest(&exe, dir, actions);
     let path = dir.join("rsplayspace.vrmanifest");
-    if let Err(e) = std::fs::write(
+    if let Err(e) = write_if_changed(
         &path,
-        serde_json::to_string_pretty(&doc).unwrap_or_default(),
+        serde_json::to_string_pretty(&doc)
+            .unwrap_or_default()
+            .as_bytes(),
     ) {
         return warn!("writing {}: {e}", path.display());
     }
@@ -179,9 +181,24 @@ fn register(vr: &OpenVr, dir: &Path, actions: &Path) {
 fn write_files(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     for (name, body) in MANIFEST {
-        std::fs::write(dir.join(name), body)?;
+        write_if_changed(&dir.join(name), body.as_bytes())?;
     }
-    std::fs::write(dir.join("icon.png"), ICON)
+    write_if_changed(&dir.join("icon.png"), ICON)
+}
+
+/// Write `body` to `path` only if it differs, through a temporary file
+/// renamed into place. SteamVR reads these files (bindings, manifest) as
+/// the app starts: rewriting them every start raced that read, SteamVR got
+/// a half-written binding file ("Failed to read action binding config"),
+/// never retried, and the grab button did nothing all session (tester,
+/// streamed Steam Frame).
+fn write_if_changed(path: &Path, body: &[u8]) -> std::io::Result<()> {
+    if std::fs::read(path).is_ok_and(|old| old == body) {
+        return Ok(());
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, body)?;
+    std::fs::rename(&tmp, path)
 }
 
 struct Actions {
@@ -772,6 +789,26 @@ fn wait_for_frame(system: &rsp_openvr::System, last: &mut u64) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn steamvr_files_are_left_alone_when_unchanged() {
+        let dir = std::env::temp_dir().join(format!("rsp-wic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("bindings_test.json");
+        super::write_if_changed(&p, b"one").unwrap();
+        let t0 = std::fs::metadata(&p).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        super::write_if_changed(&p, b"one").unwrap();
+        assert_eq!(
+            std::fs::metadata(&p).unwrap().modified().unwrap(),
+            t0,
+            "rewritten"
+        );
+        super::write_if_changed(&p, b"two").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"two");
+        assert!(!p.with_extension("tmp").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn standby_is_only_when_nobody_wears_it() {
         assert!(super::is_standby(3) && super::is_standby(4));
