@@ -37,6 +37,7 @@ Alternative to **OVR Advanced Settings** · Free · Windows · SteamVR · MIT OR
 
 - The Steam Frame and other inside-out headsets recenter on their own
 - RSPlayspace keeps your offset through that
+- Runs on the Frame itself too, and keeps its settings in sync with your PC's copy
 
 **Boundary**
 
