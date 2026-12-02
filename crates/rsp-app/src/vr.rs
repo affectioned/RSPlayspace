@@ -439,7 +439,9 @@ pub fn run(
             );
             last_activity = level;
         }
-        if is_standby(level) {
+        // Streaming from a PC: paused anyway (the PC's copy is in charge),
+        // so the same slow tick: the Frame's battery runs the stream.
+        if is_standby(level) || stream.on {
             std::thread::sleep(STANDBY_TICK);
         } else {
             wait_for_frame(&system, &mut last_frame);
