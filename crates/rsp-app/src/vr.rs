@@ -49,6 +49,13 @@ const MANIFEST: &[(&str, &str)] = &[
         include_str!("../steamvr/bindings_frame_controller.json"),
     ),
 ];
+/// The dashboard tab's icon. The copy running on the headset itself (ARM
+/// Linux: the Steam Frame) gets a headset badge: while you stream from a
+/// PC its tab sits next to the PC's, and the name alone wasn't enough to
+/// tell them apart (tester). Made by tools/make-headset-icon.py.
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const ICON: &[u8] = include_bytes!("../assets/icon-headset.png");
+#[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
 const ICON: &[u8] = include_bytes!("../assets/icon.png");
 
 /// SteamVR's chaperone, as the engine sees it.
