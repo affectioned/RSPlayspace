@@ -15,6 +15,7 @@
 //! SteamVR is behind [`Runtime`], so the rules are tested against a fake.
 
 use crate::autoturn::{walls_from_quads, AutoTurn, Twist, Wall};
+use crate::pause::Correction;
 use crate::settings::{OnRecenter, Pivot, Room, Settings};
 use crate::space::{self, valid_zero_pose, yaw_of, Grab, GrabAxes, Offset};
 use glam::{Affine3A, Vec2, Vec3};
@@ -219,6 +220,9 @@ pub struct Engine {
     applied_at: f64,
     /// The dashboard was open last tick (for the log).
     dash_was_open: bool,
+    /// The offset is withheld right now (preview only, dashboard open):
+    /// overlays of other apps need [`Engine::pause_correction`].
+    withheld: bool,
     grab: Option<(Side, Affine3A)>,
     was_held: [bool; 2],
     walls: Vec<Wall>,
@@ -266,6 +270,7 @@ impl Engine {
             known_rooms: Vec::new(),
             applied_at: 0.0,
             dash_was_open: false,
+            withheld: false,
             grab: None,
             was_held: [false; 2],
             walls: Vec::new(),
@@ -402,6 +407,7 @@ impl Engine {
             .map(|t| (f.now - t).clamp(0.0, 0.1) as f32)
             .unwrap_or(0.0);
         self.last_now = Some(f.now);
+        self.withheld = false;
 
         // ── Room setup: hands off until it's done.
         if f.room_setup_started && !self.room_setup {
@@ -587,7 +593,9 @@ impl Engine {
                 }
             }
         }
-        self.apply(rt, self.save_refused && f.dashboard_open);
+        let hide = self.save_refused && f.dashboard_open;
+        self.apply(rt, hide);
+        self.withheld = hide && self.base.is_some() && !self.offset.is_zero();
         let target = (!self.offset.is_zero()).then_some(self.offset);
         // Not while a recenter is pending: SteamVR just wrote its new
         // centre, and saving now would overwrite it.
@@ -732,6 +740,15 @@ impl Engine {
     /// the offset pauses while the SteamVR dashboard is open.
     pub fn preview_only(&self) -> bool {
         self.save_refused
+    }
+
+    /// While the offset is withheld for the SteamVR dashboard (preview
+    /// only headsets), the transform from the standing frame with the
+    /// offset to the live one: what other overlays need to stay put.
+    /// Never `Some` where saves work.
+    pub fn pause_correction(&self) -> Option<Correction> {
+        let b = self.base.filter(|_| self.withheld)?;
+        Some(Correction::of(&b.standing, &b.seated, &self.offset))
     }
 
     /// The room setup without our offset, while one is saved into it.
@@ -1509,6 +1526,63 @@ mod tests {
             },
         );
         assert!(e.offset.is_zero());
+    }
+
+    #[test]
+    fn the_paused_offset_is_published_on_preview_only_headsets() {
+        let rt = Fake::new(base());
+        let mut s = settings();
+        let off = Offset {
+            pos: [-1.0, -0.3, -0.6],
+            yaw: 0.5,
+        };
+        let mut e = Engine::new(&rt, off, None);
+        let open = |now| Frame {
+            dashboard_open: true,
+            self_recentering: true,
+            ..frame(now)
+        };
+        let closed = |now| Frame {
+            self_recentering: true,
+            ..frame(now)
+        };
+        e.tick(&rt, &mut s, &closed(0.0));
+        assert_eq!(e.pause_correction(), None);
+        e.tick(&rt, &mut s, &open(1.0));
+        let d = e
+            .pause_correction()
+            .expect("withheld while the dashboard is open");
+        assert!(!*rt.preview.borrow());
+        assert!(d.affine().abs_diff_eq(off.affine(), 1e-5));
+        e.tick(&rt, &mut s, &closed(2.0));
+        assert_eq!(e.pause_correction(), None);
+        assert!(*rt.preview.borrow());
+        // No offset: nothing to correct.
+        e.offset = Offset::ZERO;
+        e.tick(&rt, &mut s, &open(3.0));
+        assert_eq!(e.pause_correction(), None);
+    }
+
+    #[test]
+    fn nothing_is_published_where_saves_work() {
+        let rt = Fake::new(base());
+        let mut s = settings();
+        let off = Offset {
+            pos: [1.0, 0.0, 0.0],
+            yaw: 0.0,
+        };
+        let mut e = Engine::new(&rt, off, None);
+        for k in 0..20 {
+            e.tick(
+                &rt,
+                &mut s,
+                &Frame {
+                    dashboard_open: k % 2 == 1,
+                    ..frame(k as f64)
+                },
+            );
+            assert_eq!(e.pause_correction(), None);
+        }
     }
 
     #[test]

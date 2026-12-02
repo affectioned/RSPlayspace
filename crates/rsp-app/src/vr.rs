@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use glam::Affine3A;
 use rsp_core::boundary::{self, Key};
 use rsp_core::engine::{Engine, Frame, Pad, Runtime};
+use rsp_core::pause;
 use rsp_core::settings::{Profile, Settings};
 use rsp_core::space::{from_m34, to_m34, Offset};
 use rsp_openvr::chaperone::Universe;
@@ -329,6 +330,13 @@ pub fn run(
         warn!("SteamVR settings unavailable, the boundary options won't work: {e}");
     });
     let mut boundary_seen = None;
+    // Other overlays of ours learn here when the offset is paused for the
+    // dashboard (see rsp_core::pause). A stale section from a crashed run
+    // goes first.
+    let mut pause_feed = pause::Feed::default();
+    if let Ok(store) = &vr_settings {
+        store.0.remove_section(pause::SECTION);
+    }
 
     let dir = Settings::dir().join("steamvr");
     write_files(&dir).context("writing the SteamVR files")?;
@@ -509,6 +517,11 @@ pub fn run(
         if (engine.offset, engine.status.clone()) != before {
             dirty_ui = true;
         }
+        if let Ok(store) = &vr_settings {
+            for w in pause_feed.step(engine.pause_correction(), frame.now) {
+                publish_pause(&store.0, w);
+            }
+        }
         if updater_at.elapsed() >= Duration::from_millis(250) {
             updater_at = Instant::now();
             dirty_ui |= updater.tick(&s.updates);
@@ -631,6 +644,9 @@ pub fn run(
     }
 
     engine.shutdown(&steam);
+    if let Ok(store) = &vr_settings {
+        store.0.remove_section(pause::SECTION);
+    }
     s.offsets.room = engine.room();
     if s != saved {
         let _ = s.save(settings_path);
@@ -638,6 +654,27 @@ pub fn run(
     let _ = overlay.destroy(dash);
     info!("clean exit");
     Ok(())
+}
+
+/// One write of the paused-offset feed. The floats go before the flag,
+/// so a reader never sees "active" with last time's numbers.
+fn publish_pause(vs: &rsp_openvr::VrSettings, w: pause::Write) {
+    use pause::*;
+    match w {
+        Write::Correction(d) => {
+            vs.set_f32(SECTION, KEY_X, d.x);
+            vs.set_f32(SECTION, KEY_Y, d.y);
+            vs.set_f32(SECTION, KEY_Z, d.z);
+            vs.set_f32(SECTION, KEY_YAW, d.yaw);
+            vs.set_bool(SECTION, KEY_ACTIVE, true);
+        }
+        Write::Inactive => {
+            vs.set_bool(SECTION, KEY_ACTIVE, false);
+        }
+        Write::Beat(t) => {
+            vs.set_f32(SECTION, KEY_BEAT, t);
+        }
+    }
 }
 
 fn handle(act: Action, engine: &mut Engine, steam: &Steam, s: &mut Settings) {

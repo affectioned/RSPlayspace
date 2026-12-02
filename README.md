@@ -134,6 +134,11 @@ while the dashboard is open your offset pauses and comes back when you
 close it: otherwise the dashboard would open out of reach. Reported to
 Valve as [openvr#1939](https://github.com/ValveSoftware/openvr/issues/1939).
 
+RSOverlay keeps its windows in place while RSPlayspace pauses your offset
+for the SteamVR dashboard: RSPlayspace tells it the shift through
+SteamVR's settings (section `rsvr_apps`, keys `roomPause*`), only while
+the pause is on.
+
 Hand motion is measured in raw tracking space, which the offset doesn't
 move, so moving the world can't feed back into the next frame. Frames
 where tracking jumps more than 100 m are dropped. Zero poses SteamVR

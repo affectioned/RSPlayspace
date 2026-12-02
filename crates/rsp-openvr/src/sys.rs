@@ -520,7 +520,7 @@ const _: () = {
 // IVRSettings_003: SteamVR's settings store (steamvr.vrsettings plus the
 // drivers' defaults). Slot order from openvr_capi.h @ v2.5.1,
 // `VR_IVRSettings_FnTable`. Strings are never used here, so SetString /
-// GetString / RemoveSection stay unbound padding.
+// GetString stay unbound padding.
 // ---------------------------------------------------------------------------
 
 pub const IVRSettings_FnTable_Version: &[u8] = b"FnTable:IVRSettings_003 ";
@@ -565,7 +565,8 @@ pub struct IVRSettingsFnTable {
         peError: *mut EVRSettingsError,
     ) -> f32, // 7
     pub GetString: *const c_void,                    // 8
-    pub RemoveSection: *const c_void,                // 9
+    pub RemoveSection:
+        unsafe extern "system" fn(pchSection: *const c_char, peError: *mut EVRSettingsError), // 9
     pub RemoveKeyInSection: unsafe extern "system" fn(
         pchSection: *const c_char,
         pchSettingsKey: *const c_char,
@@ -581,6 +582,7 @@ const _: () = {
     assert!(std::mem::offset_of!(IVRSettingsFnTable, GetBool) == 5 * P);
     assert!(std::mem::offset_of!(IVRSettingsFnTable, GetInt32) == 6 * P);
     assert!(std::mem::offset_of!(IVRSettingsFnTable, GetFloat) == 7 * P);
+    assert!(std::mem::offset_of!(IVRSettingsFnTable, RemoveSection) == 9 * P);
     assert!(std::mem::offset_of!(IVRSettingsFnTable, RemoveKeyInSection) == 10 * P);
     assert!(std::mem::size_of::<IVRSettingsFnTable>() == 11 * P);
 };

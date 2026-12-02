@@ -94,4 +94,15 @@ impl VrSettings<'_> {
         })
         .is_some()
     }
+
+    /// Drop a whole section (our own, `rsvr_apps`).
+    pub fn remove_section(&self, section: &str) -> bool {
+        let Ok(s) = CString::new(section) else {
+            return false;
+        };
+        let mut err = sys::EVRSettingsError_None;
+        // SAFETY: slot 9; the string outlives the call.
+        unsafe { (self.t().RemoveSection)(s.as_ptr(), &mut err) };
+        err == sys::EVRSettingsError_None
+    }
 }
