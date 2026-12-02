@@ -44,6 +44,8 @@ pub static SCHEMA: Schema = Schema {
         "sync",
     ],
     atomic: &["offsets.profiles"],
+    empty_lists: &[],
+    empty_maps: &[],
 };
 
 pub type SettingsHub = Hub<Settings>;

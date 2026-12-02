@@ -99,6 +99,11 @@ pub struct Schema {
     pub device: &'static [&'static str],
     /// Paths merged as one unit (lists, maps) instead of per field.
     pub atomic: &'static [&'static str],
+    /// Lists / maps the settings type leaves out of the file when empty
+    /// (`skip_serializing_if`): absent counts as empty, so emptying one
+    /// syncs too.
+    pub empty_lists: &'static [&'static str],
+    pub empty_maps: &'static [&'static str],
 }
 
 fn covers(entry: &str, path: &str) -> bool {
@@ -152,6 +157,14 @@ impl Schema {
         }
         let mut out = BTreeMap::new();
         walk(self, String::new(), doc, &mut out);
+        for p in self.empty_lists {
+            out.entry(p.to_string())
+                .or_insert_with(|| Value::Array(Vec::new()));
+        }
+        for p in self.empty_maps {
+            out.entry(p.to_string())
+                .or_insert_with(|| Value::Table(Default::default()));
+        }
         out
     }
 
@@ -877,6 +890,8 @@ mod tests {
         synced: &["theme", "sec", "list", "secret"],
         device: &["machine", "sec.level"],
         atomic: &["list"],
+        empty_lists: &["list"],
+        empty_maps: &[],
     };
 
     fn tmp(name: &str) -> PathBuf {
@@ -1218,6 +1233,17 @@ mod tests {
         })
         .unwrap();
         assert!(run_session(&h, Role::Headset, &mut a, &|| false).is_err());
+    }
+
+    #[test]
+    fn emptying_a_list_that_the_file_omits_still_syncs() {
+        // `list` is left out of the serialised form when empty in the
+        // real settings; here it is always present, so check the fill-in.
+        let doc = Value::try_from(Sec::default()).unwrap();
+        let f = SCHEMA.synced_fields(&Value::Table(
+            [("sec".to_string(), doc)].into_iter().collect(),
+        ));
+        assert_eq!(f.get("list"), Some(&Value::Array(Vec::new())));
     }
 
     #[test]

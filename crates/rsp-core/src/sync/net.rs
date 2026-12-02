@@ -467,6 +467,8 @@ mod tests {
         synced: &["theme"],
         device: &["machine"],
         atomic: &[],
+        empty_lists: &[],
+        empty_maps: &[],
     };
 
     fn dir(n: &str) -> PathBuf {
