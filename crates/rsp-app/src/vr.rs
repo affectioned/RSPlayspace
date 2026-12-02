@@ -394,6 +394,7 @@ pub fn run(
 
     let t0 = Instant::now();
     let mut last_frame = 0u64;
+    let mut last_activity = i32::MIN;
     let mut dirty_ui = true;
     let mut next_ui: Option<Instant> = Some(Instant::now());
     let mut saved = s.clone();
@@ -423,8 +424,26 @@ pub fn run(
             }
             icon_at = Instant::now() + Duration::from_secs(2);
         }
-        // ── Pace to the compositor: one tick per frame.
-        wait_for_frame(&system, &mut last_frame);
+        // ── Pace to the compositor: one tick per frame, or a few ticks a
+        // second while nobody wears the headset (battery on a Steam Frame:
+        // the full rate kept a core waking 90 times a second for nothing).
+        let level = system.hmd_activity();
+        if level != last_activity {
+            info!(
+                "headset activity level {level} ({})",
+                if is_standby(level) {
+                    "slowing down"
+                } else {
+                    "full rate"
+                }
+            );
+            last_activity = level;
+        }
+        if is_standby(level) {
+            std::thread::sleep(STANDBY_TICK);
+        } else {
+            wait_for_frame(&system, &mut last_frame);
+        }
 
         let ev = system.poll_events();
         if ev.quit {
@@ -718,6 +737,14 @@ fn handle(act: Action, engine: &mut Engine, steam: &Steam, s: &mut Settings) {
     }
 }
 
+/// Tick interval while the headset is in standby.
+const STANDBY_TICK: Duration = Duration::from_millis(250);
+
+/// Nobody is using the headset: standby (3) or idle timed out (4).
+fn is_standby(level: i32) -> bool {
+    matches!(level, 3 | 4)
+}
+
 /// Sleep until the compositor starts a new frame (about one display
 /// refresh); 20 ms at most, so a stalled compositor doesn't stall us.
 fn wait_for_frame(system: &rsp_openvr::System, last: &mut u64) {
@@ -743,6 +770,14 @@ fn wait_for_frame(system: &rsp_openvr::System, last: &mut u64) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn standby_is_only_when_nobody_wears_it() {
+        assert!(super::is_standby(3) && super::is_standby(4));
+        for l in [-1, 0, 1, 2] {
+            assert!(!super::is_standby(l), "{l}");
+        }
+    }
+
     #[test]
     fn steam_links_processes_are_recognised() {
         assert!(super::is_stream_process("vrlink"));
