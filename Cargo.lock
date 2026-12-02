@@ -1245,6 +1245,7 @@ dependencies = [
  "anyhow",
  "glam",
  "serde",
+ "serde_json",
  "toml",
  "tracing",
 ]

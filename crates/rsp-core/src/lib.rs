@@ -8,3 +8,5 @@ pub mod migrate;
 pub mod pause;
 pub mod settings;
 pub mod space;
+pub mod sync;
+pub mod sync_schema;

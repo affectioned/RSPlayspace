@@ -149,6 +149,35 @@ See [docs/DESIGN.md](docs/DESIGN.md) for details and
 [docs/UPSTREAM_ISSUES.md](docs/UPSTREAM_ISSUES.md) for the OpenVR Advanced
 Settings issues this design learns from.
 
+## Settings shared between your Steam Frame and your PC
+
+When a Steam Frame streams your PC's SteamVR, both copies of RSPlayspace
+run. While that lasts they find each other on your home network and keep
+your **preferences** the same: grab, turn, recenter and auto-turn settings,
+"restore the last offset at start" and your saved offsets (profiles).
+Change one on either side and the other follows within a few seconds; the
+newer change wins, per setting. The first time the two copies meet, the
+PC's settings are copied to the Frame (the PC is the main setup).
+
+What stays per device: the offset in use, the room setup behind it, the
+floor fix, the boundary options (they write that machine's SteamVR
+settings), update options and the sync switch itself.
+
+- A status line and the switch (**Sync settings between your Steam Frame
+  and PC**, on by default) are in About.
+- Nothing goes over the internet and there are no accounts. The Frame
+  connects to the PC's address of the Steam Link stream (else the PC
+  answers a broadcast on the local network). Only private network
+  addresses are accepted, messages are size-capped and checked against the
+  settings, and settings only; no secrets are involved. There is no pairing
+  code, so anybody on your local network who runs RSPlayspace could change
+  your preferences; turn the switch off on a network you don't trust.
+- The PC copy listens on **TCP and UDP port 24318**, and only while a Steam
+  Frame is the connected headset. Windows may ask once whether RSPlayspace
+  may use the network: allow it on private networks. Sync state (the
+  per-setting change times) is kept in `sync-state.toml` next to
+  `settings.toml`.
+
 ## Privacy and security
 
 - No telemetry. The only network use is the update check, and exactly
@@ -172,6 +201,8 @@ Settings issues this design learns from.
   altogether with *Check at start and every 6 hours*. *Include test builds*
   starts on if you run a test build and off on a stable one. Local builds
   and the Steam build never check
+- Settings sync between your Steam Frame and PC stays on your local network
+  (see above)
 - Settings and the log stay in `%APPDATA%\RSPlayspace` (Linux:
   `~/.config/RSPlayspace`)
 - Never asks for administrator rights

@@ -395,6 +395,19 @@ pub fn run(
     };
     let mut engine = Engine::new(&steam, start_offset, s.offsets.room.take());
     let mut stream = StreamCheck::new();
+    // Preferences shared with the other copy (Steam Frame <-> PC) while
+    // the Frame streams this PC.
+    let sync_role = rsp_core::sync::Role::this_build();
+    let sync = rsp_core::sync::net::Service::start(
+        std::sync::Arc::new(rsp_core::sync_schema::SettingsHub::new(
+            &rsp_core::sync_schema::SCHEMA,
+            &Settings::dir(),
+        )),
+        sync_role,
+        is_stream_process,
+    );
+    let mut sync_at = Instant::now();
+    let mut sync_line = String::new();
     if let Some(n) = note {
         engine.status.note = n;
     }
@@ -560,6 +573,24 @@ pub fn run(
                 publish_pause(&store.0, w);
             }
         }
+        if sync_at.elapsed() >= Duration::from_millis(250) {
+            sync_at = Instant::now();
+            sync.set_context(rsp_core::sync::net::Wants {
+                enabled: s.sync.enabled,
+                streaming: stream.on,
+                frame_headset: frame_hmd(&identity),
+            });
+            // Takes the peer's changes into `s` (the engine reads it live)
+            // and notices ours.
+            if sync.hub().exchange(&mut s) {
+                dirty_ui = true;
+            }
+            let line = sync.status_line();
+            if line != sync_line {
+                sync_line = line;
+                dirty_ui = true;
+            }
+        }
         if updater_at.elapsed() >= Duration::from_millis(250) {
             updater_at = Instant::now();
             dirty_ui |= updater.tick(&s.updates);
@@ -597,6 +628,7 @@ pub fn run(
                 wireless: frame.wireless,
                 steam_frame: frame.self_recentering,
                 update: &updater.state,
+                sync: &sync_line,
                 ovras_settings,
                 ovras_autolaunch,
             };
@@ -682,6 +714,7 @@ pub fn run(
     }
 
     engine.shutdown(&steam);
+    sync.hub().flush();
     if let Ok(store) = &vr_settings {
         store.0.remove_section(pause::SECTION);
     }

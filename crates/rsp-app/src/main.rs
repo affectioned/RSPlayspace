@@ -299,6 +299,7 @@ fn screenshots(dir: &Path) -> Result<()> {
             steam_frame: false,
             preview_only: false,
             update,
+            sync: "Synced with your PC just now",
             ovras_settings: true,
             ovras_autolaunch: Some(false),
         };

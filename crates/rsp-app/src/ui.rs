@@ -351,6 +351,8 @@ pub struct View<'a> {
     pub preview_only: bool,
     /// Updates: this build's kind, what the last check found, the install.
     pub update: &'a update::State,
+    /// "Synced with your PC just now" / "Not connected" (settings sync).
+    pub sync: &'a str,
     /// OpenVR Advanced Settings: its settings file exists / SteamVR
     /// starts it (None = not installed in SteamVR).
     pub ovras_settings: bool,
@@ -970,6 +972,13 @@ fn about_page(ui: &mut egui::Ui, s: &mut Settings, v: &View, out: &mut Vec<Actio
             });
             updates_card(ui, s, v.update, out);
         });
+        card(&mut c[0], icons::UPDATE, "Steam Frame and PC", |ui| {
+            let r = ui
+                .checkbox(&mut s.sync.enabled, "Sync settings between your Steam Frame and PC")
+                .on_hover_text("While the Frame streams your PC, both copies of RSPlayspace find each other on your home network and keep your grab, turn and auto-turn settings and saved offsets the same. Nothing leaves your network. Where you stand (offsets in use, room, boundary) stays per device.");
+            track(ui, "Sync settings", r);
+            ui.label(body_muted(if v.sync.is_empty() { "Not connected" } else { v.sync }));
+        });
         card(&mut c[1], icons::HELP, "Something wrong?", |ui| {
             ui.label(body_muted("Report it with your version filled in, and attach rsplayspace.log from the logs folder. It starts fresh each run, so grab it before restarting SteamVR."));
             ui.horizontal_wrapped(|ui| {
@@ -1275,6 +1284,7 @@ mod tests {
                 steam_frame: false,
                 preview_only: false,
                 update: &up,
+                sync: "Not connected",
                 ovras_settings: true,
                 ovras_autolaunch: Some(true),
             };
@@ -1340,6 +1350,7 @@ mod tests {
                     steam_frame: false,
                     preview_only: false,
                     update: &self.update,
+                    sync: "Not connected",
                     ovras_settings: true,
                     ovras_autolaunch: self.ovras_autolaunch,
                 };

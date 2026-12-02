@@ -16,8 +16,24 @@ pub struct Settings {
     pub boundary: crate::boundary::BoundaryCfg,
     pub updates: UpdatesCfg,
     pub debug: DebugCfg,
+    pub sync: SyncCfg,
     /// Last: its profiles are an array of tables.
     pub offsets: OffsetsCfg,
+}
+
+/// Settings sync between a Steam Frame and a PC (see [`crate::sync`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyncCfg {
+    /// Keep your preferences the same on the Steam Frame and the PC while
+    /// the Frame streams the PC's SteamVR. Per device.
+    pub enabled: bool,
+}
+
+impl Default for SyncCfg {
+    fn default() -> Self {
+        SyncCfg { enabled: true }
+    }
 }
 
 /// Hidden test switches (not in the UI; edit settings.toml).
