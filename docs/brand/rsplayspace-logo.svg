@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <rect x="8" y="8" width="1008" height="1008" rx="232" fill="#0B0B0D"/>
-  <rect x="9.5" y="9.5" width="1005" height="1005" rx="230.5" fill="none" stroke="#2A2A2F" stroke-width="3"/>
-  <path d="M512 520 L784 666 L512 812 L240 666 Z" fill="none" stroke="#E88FA2" stroke-opacity="0.4" stroke-width="40" stroke-linejoin="round"/>
-  <path d="M512 248 L784 394 L512 540 L240 394 Z" fill="#0B0B0D" stroke="#E88FA2" stroke-width="40" stroke-linejoin="round"/>
-  <circle cx="512" cy="394" r="44" fill="#E88FA2"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024.0 1024.0">
+  <rect x="8.0" y="8.0" width="1008.0" height="1008.0" rx="232.0" fill="#0B0B0D"/>
+  <rect x="9.5" y="9.5" width="1005.0" height="1005.0" rx="230.5" fill="none" stroke="#2A2A2F" stroke-width="3.0"/>
+  <path d="M202.0 694.6 A337.9 133.1 0 0 1 269.2 654.9" fill="none" stroke="#E88FA2" stroke-width="38.9"/><path d="M347.9 631.2 A337.9 133.1 0 0 1 462.4 615.8" fill="none" stroke="#E88FA2" stroke-width="38.9"/><path d="M561.6 615.8 A337.9 133.1 0 0 1 676.1 631.2" fill="none" stroke="#E88FA2" stroke-width="38.9"/><path d="M754.8 654.9 A337.9 133.1 0 0 1 822.0 694.6" fill="none" stroke="#E88FA2" stroke-width="38.9"/><circle cx="512.0" cy="409.6" r="105.5" fill="#0B0B0D"/><rect x="380.9" y="483.3" width="262.1" height="274.4" rx="100.4" fill="#0B0B0D"/><circle cx="512.0" cy="409.6" r="76.8" fill="#E88FA2"/><rect x="409.6" y="512.0" width="204.8" height="245.8" rx="71.7" fill="#E88FA2"/>
+  <path d="M838.4 782.0 A337.9 133.1 0 0 1 185.6 782.0" fill="none" stroke="#E88FA2" stroke-width="46.1"/>
+  <polygon points="853.8,735.9 877.8,819.5 791.1,796.3" fill="#E88FA2"/>
 </svg>
