@@ -1339,6 +1339,16 @@ impl<'a> System<'a> {
         self.string_prop(i, sys::Prop_ModelNumber_String)
     }
 
+    /// The headset's tracking universe (Prop_CurrentUniverseId_Uint64,
+    /// 2004); `None` if SteamVR doesn't report it.
+    pub fn hmd_universe(&self) -> Option<u64> {
+        let mut err = 0;
+        // SAFETY: IVRSystem_022 slot 24 (pinned in sys.rs); device 0 is
+        // the headset.
+        let v = unsafe { (self.table().GetUint64TrackedDeviceProperty)(0, 2004, &mut err) };
+        (err == sys::ETrackedPropertyError_Success).then_some(v)
+    }
+
     fn string_prop(&self, i: u32, prop: sys::ETrackedDeviceProperty) -> Option<String> {
         // k_unMaxPropertyStringSize is 32 KiB, but model numbers are
         // short; 256 bytes covers every shipping device. Over-long

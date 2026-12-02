@@ -131,6 +131,9 @@ pub struct Frame {
     pub autoturn_toggle: bool,
     /// SteamVR events since the last frame.
     pub zero_pose_reset: bool,
+    /// The headset was in Steam Link's fallback universe when the zero pose
+    /// reset arrived ([`STEAM_LINK_FALLBACK_UNIVERSE`]).
+    pub fallback_universe: bool,
     pub room_setup_started: bool,
     pub room_setup_committed: bool,
     /// This headset is streaming a PC's SteamVR (Steam Link on a Steam
@@ -143,6 +146,11 @@ pub struct Frame {
     /// No cable to twist (Steam Frame, streamed headsets): no untwisting.
     pub wireless: bool,
 }
+
+/// The universe a Steam Frame streamed through Steam Link reports while it
+/// has no persistent room map (seen in SteamVR's logs; not documented by
+/// Valve). Zero pose resets in it aren't user recenters.
+pub const STEAM_LINK_FALLBACK_UNIVERSE: u64 = 424242;
 
 /// What the UI shows.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -465,7 +473,14 @@ impl Engine {
         }
 
         // ── Recenter.
-        if f.zero_pose_reset {
+        if f.zero_pose_reset && f.fallback_universe {
+            // A Steam Frame streamed through Steam Link that has lost its
+            // room map reports a fallback universe and resets the zero pose
+            // there: not a recenter by the user. Keep the offset as it is.
+            tracing::info!(
+                "zero-pose reset in Steam Link's fallback universe (no room map): ignored"
+            );
+        } else if f.zero_pose_reset {
             tracing::debug!("zero-pose reset event (offset {:?})", self.offset);
             let keep = match s.recenter.offsets {
                 OnRecenter::Keep => true,
@@ -1757,6 +1772,43 @@ mod tests {
             assert_eq!(e.offset, off, "{mode:?}");
             assert!(rt.live.borrow().0.abs_diff_eq(saved, 1e-5), "{mode:?}");
             assert!(!*rt.preview.borrow(), "{mode:?}");
+        }
+    }
+
+    /// A Steam Frame streamed through Steam Link resets the zero pose in its
+    /// fallback universe when it loses its room map. With "reset offset on
+    /// recenter" chosen, a real recenter clears the offset, but that one
+    /// must not.
+    #[test]
+    fn a_reset_in_steam_links_fallback_universe_keeps_the_offset() {
+        for fallback in [true, false] {
+            let rt = Fake::new(base());
+            let mut s = settings();
+            s.recenter.offsets = OnRecenter::Reset;
+            let off = Offset {
+                pos: [0.4, 0.0, -0.3],
+                yaw: 0.2,
+            };
+            let mut e = Engine::new(&rt, off, None);
+            e.tick(&rt, &mut s, &frame(0.0));
+            e.tick(&rt, &mut s, &frame(0.5));
+            // SteamVR moves its room (what a recenter does).
+            let moved = Affine3A::from_translation(Vec3::new(-1.0, 0.0, 0.0));
+            *rt.live.borrow_mut() = (moved, moved);
+            e.tick(
+                &rt,
+                &mut s,
+                &Frame {
+                    zero_pose_reset: true,
+                    fallback_universe: fallback,
+                    ..frame(0.6)
+                },
+            );
+            if fallback {
+                assert_eq!(e.offset, off, "fallback-universe reset cleared the offset");
+            } else {
+                assert!(e.offset.is_zero(), "a real recenter keeps clearing it");
+            }
         }
     }
 

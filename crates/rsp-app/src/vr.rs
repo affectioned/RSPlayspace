@@ -556,6 +556,9 @@ pub fn run(
             reset_pressed: pressed(act.reset),
             autoturn_toggle: pressed(act.autoturn),
             zero_pose_reset: ev.zero_pose_reset,
+            // Asked only when a reset arrives (an IPC call, not every frame).
+            fallback_universe: ev.zero_pose_reset
+                && system.hmd_universe() == Some(rsp_core::engine::STEAM_LINK_FALLBACK_UNIVERSE),
             room_setup_started: ev.room_setup_started,
             room_setup_committed: ev.room_setup_committed,
             streaming: stream.check(),

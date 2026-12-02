@@ -406,7 +406,13 @@ pub struct IVRSystemFnTable {
         prop: ETrackedDeviceProperty,
         pError: *mut ETrackedPropertyError,
     ) -> f32, // 22
-    pub _pad_01: [*const c_void; 4], // 23..=26: Int32 / Uint64 / Matrix34 / Array
+    pub _pad_01: [*const c_void; 1], // 23 GetInt32TrackedDeviceProperty
+    pub GetUint64TrackedDeviceProperty: unsafe extern "system" fn(
+        unDeviceIndex: TrackedDeviceIndex_t,
+        prop: ETrackedDeviceProperty,
+        pError: *mut ETrackedPropertyError,
+    ) -> u64, // 24
+    pub _pad_01b: [*const c_void; 2], // 25..=26: Matrix34 / Array
     pub GetStringTrackedDeviceProperty: unsafe extern "system" fn(
         unDeviceIndex: TrackedDeviceIndex_t,
         prop: ETrackedDeviceProperty,
@@ -687,6 +693,12 @@ const _: () = {
     assert!(std::mem::size_of::<VROverlayIntersectionParams_t>() == 28);
     assert!(std::mem::size_of::<VROverlayIntersectionResults_t>() == 36);
 };
+
+// Compile-time guard: slot 24 (checked against openvr_capi.h v2.5.1).
+const _: () = assert!(
+    std::mem::offset_of!(IVRSystemFnTable, GetUint64TrackedDeviceProperty)
+        == 24 * std::mem::size_of::<*const c_void>()
+);
 
 // Compile-time guard: slot 27 must sit at byte offset 27 * ptr_size.
 const _: () = assert!(
