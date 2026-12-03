@@ -205,6 +205,7 @@ struct Actions {
     grab: rsp_openvr::Action,
     snap_l: rsp_openvr::Action,
     height: rsp_openvr::Action,
+    lie: rsp_openvr::Action,
     up: rsp_openvr::Action,
     down: rsp_openvr::Action,
     snap_r: rsp_openvr::Action,
@@ -370,6 +371,7 @@ pub fn run(
         grab: a("Grab")?,
         snap_l: a("SnapTurnLeft")?,
         height: a("HeightToggle")?,
+        lie: a("LyingDown")?,
         up: a("MoveUp")?,
         down: a("MoveDown")?,
         snap_r: a("SnapTurnRight")?,
@@ -562,6 +564,7 @@ pub fn run(
             reset_pressed: pressed(act.reset),
             autoturn_toggle: pressed(act.autoturn),
             height_toggle: pressed(act.height),
+            lie_toggle: pressed(act.lie),
             lift: input.digital(act.up, None).held() as i32 as f32
                 - input.digital(act.down, None).held() as i32 as f32,
             zero_pose_reset: ev.zero_pose_reset,
@@ -764,6 +767,8 @@ fn handle(act: Action, engine: &mut Engine, steam: &Steam, s: &mut Settings) {
     match act {
         Action::ResetOffset => engine.reset_offset(),
         Action::SetOffset(o) => engine.offset = o,
+        Action::LieDown => engine.lie_down(s.lying.eye_m),
+        Action::SitUp => engine.sit_up(),
         Action::FixFloor => engine.fix_floor(),
         Action::UndoFloor => engine.undo_floor(steam, s),
         Action::Recenter => {
@@ -775,7 +780,7 @@ fn handle(act: Action, engine: &mut Engine, steam: &Steam, s: &mut Settings) {
             s.offsets.profiles.retain(|p| p.name != name);
             s.offsets.profiles.push(Profile {
                 name,
-                offset: engine.offset,
+                offset: engine.level_offset(),
             });
         }
         Action::LoadProfile(i) => {
@@ -909,7 +914,7 @@ mod tests {
     fn bindings_parse_and_cover_every_action() {
         let m: serde_json::Value = serde_json::from_str(super::MANIFEST[0].1).unwrap();
         let n = m["actions"].as_array().unwrap().len();
-        assert_eq!(n, 10);
+        assert_eq!(n, 11);
         for (name, body) in &super::MANIFEST[1..] {
             let b: serde_json::Value = serde_json::from_str(body).unwrap();
             let src = b["bindings"]["/actions/main"]["sources"]

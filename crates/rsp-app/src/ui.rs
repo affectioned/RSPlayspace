@@ -311,6 +311,9 @@ impl Tab {
 pub enum Action {
     ResetOffset,
     SetOffset(Offset),
+    /// Tilt the world to the head / make it level again.
+    LieDown,
+    SitUp,
     FixFloor,
     UndoFloor,
     Recenter,
@@ -575,7 +578,9 @@ impl Page {
                         self.profile_name.clear();
                     }
                 });
-                note(ui, &format!("Now: {}", describe(&v.offset)));
+                if !v.offset.is_tilted() {
+                    note(ui, &format!("Now: {}", describe(&v.offset)));
+                }
                 ui.add_space(4.0);
                 ui.checkbox(&mut s.offsets.restore, "Put the last offset back when RSPlayspace starts");
             });
@@ -663,6 +668,12 @@ fn status_line(v: &View) -> (Color32, String) {
     if !st.ready {
         return (FG_MUTED, "Waiting for SteamVR's room setup…".into());
     }
+    if v.offset.is_tilted() {
+        return (
+            ACCENT,
+            "Lying down: level while the dashboard is open".into(),
+        );
+    }
     if v.preview_only && !v.offset.is_zero() {
         return (ACCENT, "Offset paused while the dashboard is open".into());
     }
@@ -730,6 +741,7 @@ fn move_page(ui: &mut egui::Ui, s: &mut Settings, v: &View, out: &mut Vec<Action
             // Shown as where *you* went: right, up and forward are positive.
             for (i, name, sign) in [(0usize, "Sideways", -1.0f32), (1, "Height", -1.0), (2, "Forward", 1.0)] {
                 ui.horizontal(|ui| {
+                    ui.set_enabled(!v.offset.is_tilted());
                     ui.add_sized([74.0, 30.0], egui::Label::new(body_muted(name)));
                     let mut val = sign * o.pos[i];
                     if ui.button("−10 cm").clicked() {
@@ -769,6 +781,24 @@ fn move_page(ui: &mut egui::Ui, s: &mut Settings, v: &View, out: &mut Vec<Action
             slider_row(ui, "Up / down", egui::Slider::new(&mut s.height.speed, 0.1..=3.0).step_by(0.1).fixed_decimals(1).suffix(" m/s"));
             note(ui, "The toggle lifts you by this much and puts you back: stand tall while you sit. No default buttons: bind Height toggle, Move up and Move down in Controller bindings.");
         });
+        card(&mut c[1], icons::TURN, "Lying down", |ui| {
+            ui.horizontal(|ui| {
+                let on = v.offset.is_tilted();
+                let r = ui.button(if on { "Tilt again" } else { "Tilt to my head" });
+                if track(ui, "Lie down", r).clicked() {
+                    out.push(Action::LieDown);
+                }
+                let r = ui.add_enabled(on, egui::Button::new("Level again"));
+                if track(ui, "Sit up", r).clicked() {
+                    out.push(Action::SitUp);
+                }
+            });
+            if v.status.note == rsp_core::engine::NOTE_NOT_LYING {
+                ui.label(RichText::new(&v.status.note).size(SIZE_BODY).color(ACCENT));
+            }
+            slider_row(ui, "Eye height", egui::Slider::new(&mut s.lying.eye_m, 0.5..=2.2).step_by(0.05).fixed_decimals(2).suffix(" m"));
+            note(ui, "Turns the world so you stand upright in it while you lie in bed. Easiest with a button: bind Lying down in Controller bindings, then press it while looking straight ahead.");
+        });
         card(&mut c[1], icons::HEADSET, "When SteamVR recenters", |ui| {
             ui.horizontal(|ui| {
                 choice(ui, &mut s.recenter.offsets, &[(OnRecenter::Auto, "Automatic"), (OnRecenter::Keep, "Keep offset"), (OnRecenter::Reset, "Reset offset")]);
@@ -796,6 +826,7 @@ fn turn_page(ui: &mut egui::Ui, s: &mut Settings, v: &View, out: &mut Vec<Action
             let mut deg = wrap(o.yaw).to_degrees();
             let mut changed = false;
             ui.horizontal(|ui| {
+                ui.set_enabled(!v.offset.is_tilted());
                 if ui.button("−45°").clicked() {
                     deg -= 45.0;
                     changed = true;
@@ -1271,6 +1302,7 @@ mod tests {
         let o = Offset {
             pos: [-0.3, 0.0, 1.2],
             yaw: 0.0,
+            ..Offset::ZERO
         };
         assert_eq!(describe(&o), "0.30 m right, 1.20 m forward");
     }
@@ -1286,6 +1318,7 @@ mod tests {
             offset: Offset {
                 pos: [0.1, 0.0, 0.0],
                 yaw: 0.0,
+                ..Offset::ZERO
             },
         });
         let status = Status::default();

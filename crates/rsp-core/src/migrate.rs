@@ -212,6 +212,7 @@ pub fn import(ini: &Ini, s: &mut Settings) -> Report {
         let offset = Offset {
             pos: [d(1), d(2), d(3)],
             yaw: wrap((rot / 100.0).to_radians()),
+            ..Offset::ZERO
         };
         s.offsets.profiles.push(Profile { name, offset });
         r.profiles += 1;

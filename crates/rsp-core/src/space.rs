@@ -11,8 +11,10 @@
 //! ```
 //!
 //! `O` is expressed in the base standing frame, so (x, y, z, yaw) mean
-//! the same thing to the user whatever the room setup was. Only yaw is
-//! ever rotated: the floor stays level.
+//! the same thing to the user whatever the room setup was. The floor
+//! stays level, except while lying down: then `O` also has a tilt,
+//! `O = T · Ry(yaw) · tilt`. SteamVR saves only a position and a yaw, so
+//! a tilted offset can only ever be previewed, never saved.
 //!
 //! The seated universe moves with the standing one: `Zs = B·O·B⁻¹·Bs`.
 //! The chaperone walls stay in the real room: their standing-space
@@ -72,16 +74,98 @@ pub struct Offset {
     pub pos: [f32; 3],
     /// Radians, wrapped to (-π, π].
     pub yaw: f32,
+    /// Lying down: a turn about a level axis, (x, z) of axis · radians.
+    /// Never written to settings.
+    #[serde(skip)]
+    pub tilt: [f32; 2],
 }
 
 impl Offset {
     pub const ZERO: Offset = Offset {
         pos: [0.0; 3],
         yaw: 0.0,
+        tilt: [0.0; 2],
     };
 
     pub fn affine(&self) -> Affine3A {
-        Affine3A::from_rotation_translation(Quat::from_rotation_y(self.yaw), Vec3::from(self.pos))
+        let mut q = Quat::from_rotation_y(self.yaw);
+        if self.is_tilted() {
+            q *= Quat::from_scaled_axis(Vec3::new(self.tilt[0], 0.0, self.tilt[1]));
+        }
+        Affine3A::from_rotation_translation(q, Vec3::from(self.pos))
+    }
+
+    pub fn is_tilted(&self) -> bool {
+        self.tilt != [0.0; 2]
+    }
+
+    /// The offset of any rigid transform, tilt included. (Yaw and tilt
+    /// as twist and swing: unlike pitch and roll that has no trouble at
+    /// 90°, where lying flat on your back is.)
+    pub fn from_affine_tilted(a: &Affine3A) -> Offset {
+        let q = Quat::from_mat3a(&a.matrix3).normalize();
+        let n = q.y.hypot(q.w);
+        let twist = if n > 1e-6 {
+            Quat::from_xyzw(0.0, q.y / n, 0.0, q.w / n)
+        } else {
+            Quat::IDENTITY // upside down: any heading will do
+        };
+        let mut swing = twist.inverse() * q;
+        if swing.w < 0.0 {
+            swing = -swing;
+        }
+        let len = swing.x.hypot(swing.z);
+        let k = if len > 1e-5 {
+            2.0 * len.atan2(swing.w) / len
+        } else {
+            0.0
+        };
+        Offset {
+            pos: Vec3::from(a.translation).into(),
+            yaw: wrap(2.0 * twist.y.atan2(twist.w)),
+            tilt: [swing.x * k, swing.z * k],
+        }
+    }
+
+    /// Then apply `m` (in the *current* standing frame); a level offset
+    /// stays exactly level.
+    fn then(&self, m: Affine3A) -> Offset {
+        let a = self.affine() * m;
+        if self.is_tilted() {
+            Offset::from_affine_tilted(&a)
+        } else {
+            Offset::from_affine(&a)
+        }
+    }
+
+    /// Tilt the world about `head` (standing pose) until the head is
+    /// upright, and lift it so the eyes are `eye_m` above the floor. The
+    /// smallest turn that does it: flat on your back, the world's
+    /// horizon is where your feet were.
+    pub fn tilted_to(&self, head: &Affine3A, eye_m: f32) -> Offset {
+        let p = Vec3::from(head.translation);
+        let up = Vec3::from(head.matrix3.y_axis).normalize();
+        let back = Affine3A::from_quat(Quat::from_rotation_arc(Vec3::Y, up));
+        let lift = Vec3::new(0.0, p.y - eye_m, 0.0);
+        Offset::from_affine_tilted(
+            &(self.affine()
+                * Affine3A::from_translation(p)
+                * back
+                * Affine3A::from_translation(lift - p)),
+        )
+    }
+
+    /// Level again: the same heading and the same place in the world for
+    /// `head` (standing pose), with the floor at `y`.
+    pub fn levelled(&self, head: &Affine3A, y: f32) -> Offset {
+        let room = self.affine().transform_point3(Vec3::from(head.translation));
+        let at = Vec3::new(head.translation.x, 0.0, head.translation.z);
+        let p = room - Quat::from_rotation_y(self.yaw) * at;
+        Offset {
+            pos: [p.x, y, p.z],
+            yaw: self.yaw,
+            tilt: [0.0; 2],
+        }
     }
 
     /// The offset of a yaw-only rigid transform (any tilt is dropped).
@@ -89,16 +173,17 @@ impl Offset {
         Offset {
             pos: Vec3::from(a.translation).into(),
             yaw: wrap(yaw_of(a)),
+            tilt: [0.0; 2],
         }
     }
 
     pub fn is_zero(&self) -> bool {
-        self.pos.iter().all(|v| v.abs() < 1e-5) && self.yaw.abs() < 1e-5
+        self.pos.iter().all(|v| v.abs() < 1e-5) && self.yaw.abs() < 1e-5 && !self.is_tilted()
     }
 
     /// Then move by `t` (metres, in the *current* standing frame).
     pub fn translated(&self, t: Vec3) -> Offset {
-        Offset::from_affine(&(self.affine() * Affine3A::from_translation(t)))
+        self.then(Affine3A::from_translation(t))
     }
 
     /// Then turn by `angle` about the vertical line through `pivot`
@@ -108,7 +193,7 @@ impl Offset {
         let r = Affine3A::from_translation(p)
             * Affine3A::from_rotation_y(angle)
             * Affine3A::from_translation(-p);
-        Offset::from_affine(&(self.affine() * r))
+        self.then(r)
     }
 }
 
@@ -266,6 +351,7 @@ mod tests {
         let off = Offset {
             pos: [0.5, -0.2, 1.0],
             yaw: 0.9,
+            ..Offset::ZERO
         };
         let (z, zs) = zero_poses(&b, &bs, &off);
         // Seated origin relative to standing origin is unchanged.
@@ -280,6 +366,7 @@ mod tests {
         let off = Offset {
             pos: [0.4, 0.0, -1.0],
             yaw: 1.2,
+            ..Offset::ZERO
         };
         let corner = [1.0, 2.5, -1.0];
         let moved = moved_bounds(&[corner], &off)[0];
@@ -296,6 +383,7 @@ mod tests {
         let start = Offset {
             pos: [0.2, 0.0, 0.1],
             yaw: 0.3,
+            ..Offset::ZERO
         };
         let hand0 = Affine3A::from_translation(Vec3::new(0.3, 1.0, -0.5));
         let g = Grab::new(&b, start, hand0);
@@ -384,12 +472,31 @@ mod tests {
         let o = Offset {
             pos: [1.0, 0.0, 2.0],
             yaw: 0.5,
+            ..Offset::ZERO
         }
         .turned(0.4, Vec3::new(1.0, 0.0, 0.0))
         .translated(Vec3::new(0.0, 0.3, 0.0));
         let a = o.affine();
         assert!((a.matrix3.y_axis - Vec3A::Y).length() < 1e-5);
         assert!((o.yaw - 0.9).abs() < 1e-5);
+    }
+
+    #[test]
+    fn tilted_offsets_round_trip_even_flat_on_your_back() {
+        for (axis, deg) in [
+            (Vec3::X, 90.0f32),
+            (Vec3::X, 120.0),
+            (Vec3::Z, -90.0),
+            (Vec3::new(0.6, 0.0, 0.8), 45.0),
+        ] {
+            let a = Affine3A::from_rotation_translation(
+                Quat::from_rotation_y(2.0) * Quat::from_axis_angle(axis, deg.to_radians()),
+                Vec3::new(1.0, 0.5, -2.0),
+            );
+            let o = Offset::from_affine_tilted(&a);
+            assert!(o.affine().abs_diff_eq(a, 1e-5), "{axis} {deg}");
+            assert!((o.yaw - 2.0).abs() < 1e-4);
+        }
     }
 
     #[test]

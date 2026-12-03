@@ -60,6 +60,7 @@ impl Correction {
         Offset {
             pos: [self.x, self.y, self.z],
             yaw: self.yaw,
+            ..Offset::ZERO
         }
         .affine()
     }
@@ -136,6 +137,7 @@ mod tests {
         let off = Offset {
             pos: [-1.0, -0.3, -0.6],
             yaw: 0.5,
+            ..Offset::ZERO
         };
         let d = Correction::of(&base(), &base(), &off);
         assert!((d.x + 1.0).abs() < 1e-5 && (d.y + 0.3).abs() < 1e-5 && (d.z + 0.6).abs() < 1e-5);
@@ -152,6 +154,7 @@ mod tests {
         let off = Offset {
             pos: [0.7, 0.1, -0.4],
             yaw: -1.1,
+            ..Offset::ZERO
         };
         let (zl, zv) = (base(), space::zero_poses(&base(), &base(), &off).0);
         let raw = Affine3A::from_translation(Vec3::new(2.0, 1.0, -3.0));

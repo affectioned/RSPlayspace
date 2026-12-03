@@ -130,6 +130,8 @@ pub struct Frame {
     pub reset_pressed: bool,
     pub autoturn_toggle: bool,
     pub height_toggle: bool,
+    /// Lying down on / off.
+    pub lie_toggle: bool,
     /// Move up (+) or down (-): -1..1.
     pub lift: f32,
     /// SteamVR events since the last frame.
@@ -201,11 +203,26 @@ const PREVIEW_MEMORY_S: f64 = 10.0;
 const KNOWN_ROOMS: usize = 64;
 /// A frame where the hand "moved" further than this is a tracking glitch.
 const GLITCH_M: f32 = 100.0;
+/// A head leaning less than this isn't lying down: nothing to tilt.
+const LYING_MIN_DEG: f32 = 10.0;
+pub const NOTE_NOT_LYING: &str = "Lie down first, then tilt the world to your head";
+
+/// Is `live` the room we previewed as `ours`? SteamVR keeps only a
+/// position and a yaw, so a tilted preview it copied comes back level.
+fn same_room(live: &Affine3A, ours: &Affine3A) -> bool {
+    let tilted = ours.matrix3.y_axis.y < 0.9999;
+    live.abs_diff_eq(*ours, 1e-3)
+        || (tilted && live.translation.abs_diff_eq(ours.translation, 1e-3))
+}
 
 pub struct Engine {
     pub offset: Offset,
     /// How far the height toggle lifted you (`None` = off).
     raised: Option<f32>,
+    /// The offset's height from before lying down (while tilted).
+    level_y: f32,
+    /// The head's last raw pose.
+    head: Option<Affine3A>,
     base: Option<Base>,
     /// What the preview shows (`None` = preview hidden: SteamVR shows
     /// its saved room setup).
@@ -275,6 +292,8 @@ impl Engine {
         let mut e = Engine {
             offset,
             raised: None,
+            level_y: 0.0,
+            head: None,
             base: None,
             applied: None,
             committed: None,
@@ -374,17 +393,82 @@ impl Engine {
     fn toggle_height(&mut self, m: f32) {
         // Moving the world down lifts you.
         match self.raised.take() {
-            Some(was) => self.offset.pos[1] += was,
+            Some(was) => {
+                self.lift(-was);
+                self.level_y += was;
+            }
             None => {
-                self.offset.pos[1] -= m;
+                self.lift(m);
+                self.level_y -= m;
                 self.raised = Some(m);
             }
+        }
+    }
+
+    /// Move you up in the world. (Lying down: until you're level again.)
+    fn lift(&mut self, m: f32) {
+        if self.offset.is_tilted() {
+            self.offset = self.offset.translated(Vec3::new(0.0, -m, 0.0));
+        } else {
+            self.offset.pos[1] -= m;
+        }
+    }
+
+    /// Lying down: tilt the world until your head is upright, eyes at
+    /// `eye_m`. Again while tilted: to how your head is now.
+    pub fn lie_down(&mut self, eye_m: f32) {
+        let Some(head) = self.head.and_then(|h| self.standing_from_raw(&h)) else {
+            return;
+        };
+        let lean = self.head.and_then(|h| self.room_from_raw(&h));
+        let lean = lean.map_or(0.0, |h| h.matrix3.y_axis.y.clamp(-1.0, 1.0).acos());
+        if lean.to_degrees() < LYING_MIN_DEG {
+            self.status.note = NOTE_NOT_LYING.into();
+            return;
+        }
+        if self.raised.is_some() {
+            self.toggle_height(0.0);
+        }
+        if !self.offset.is_tilted() {
+            self.level_y = self.offset.pos[1];
+        }
+        let head = self
+            .head
+            .and_then(|h| self.standing_from_raw(&h))
+            .unwrap_or(head);
+        self.offset = self.offset.tilted_to(&head, eye_m);
+        self.grab = None;
+        self.status.note = "The world is tilted to your head".into();
+        tracing::info!("lying down: {:?}", self.offset);
+    }
+
+    /// The offset without the lying-down tilt.
+    pub fn level_offset(&self) -> Offset {
+        if !self.offset.is_tilted() {
+            return self.offset;
+        }
+        let head = self.head.and_then(|h| self.standing_from_raw(&h));
+        self.offset
+            .levelled(&head.unwrap_or(Affine3A::IDENTITY), self.level_y)
+    }
+
+    /// Up again: the floor level and back at its height.
+    pub fn sit_up(&mut self) {
+        if self.offset.is_tilted() {
+            self.offset = self.level_offset();
+            self.grab = None;
+            self.status.note = "The world is level again".into();
+            tracing::info!("level again: {:?}", self.offset);
         }
     }
 
     /// Start measuring the floor (both controllers, the lower one lying
     /// on the floor).
     pub fn fix_floor(&mut self) {
+        if self.offset.is_tilted() {
+            self.status.note = "Level the world first (Move › Lying down)".into();
+            return;
+        }
         self.floor = Some(FloorFix {
             samples: 0,
             side: Side::Left,
@@ -412,6 +496,7 @@ impl Engine {
 
     /// Put the room setup back to how it was before the first floor fix.
     pub fn undo_floor(&mut self, rt: &dyn Runtime, s: &mut Settings) {
+        self.sit_up();
         // A fix made in the offset (preview-only headsets): take it out.
         if s.floor.original.is_none() {
             if let Some(dy) = s.floor.last_fix.take() {
@@ -442,6 +527,9 @@ impl Engine {
             .unwrap_or(0.0);
         self.last_now = Some(f.now);
         self.withheld = false;
+        if f.hmd.is_some() {
+            self.head = f.hmd;
+        }
 
         // ── Room setup: hands off until it's done.
         if f.room_setup_started && !self.room_setup {
@@ -475,6 +563,7 @@ impl Engine {
             self.streaming = f.streaming;
             if f.streaming {
                 tracing::info!("streaming from a PC: pausing");
+                self.sit_up();
                 self.save(rt, None);
                 rt.show_preview(false);
                 rt.revert();
@@ -566,9 +655,17 @@ impl Engine {
                 self.toggle_height(s.height.toggle_m);
             }
             if f.lift != 0.0 {
-                self.offset.pos[1] -= f.lift.clamp(-1.0, 1.0) * s.height.speed * dt;
+                self.lift(f.lift.clamp(-1.0, 1.0) * s.height.speed * dt);
             }
-            if let Some(h) = head_room {
+            if f.lie_toggle {
+                if self.offset.is_tilted() {
+                    self.sit_up();
+                } else {
+                    self.lie_down(s.lying.eye_m);
+                }
+            }
+            // No walking into walls lying down.
+            if let Some(h) = head_room.filter(|_| !self.offset.is_tilted()) {
                 let p = Vec2::new(h.translation.x, h.translation.z);
                 let mut cfg = s.autoturn.clone();
                 if f.wireless {
@@ -599,6 +696,8 @@ impl Engine {
                         self.rebase_saved(rt);
                     } else {
                         tracing::info!("recentred: offset kept, re-applied on the new centre");
+                        // The tilt was against the old room.
+                        self.sit_up();
                         self.read_base(rt);
                     }
                 } else {
@@ -641,9 +740,12 @@ impl Engine {
                 }
             }
         }
-        let hide = self.save_refused && f.dashboard_open;
+        // A tilt is never saved, so the same goes for it everywhere.
+        let tilted = self.offset.is_tilted();
+        let hide = (self.save_refused || tilted) && f.dashboard_open;
         self.apply(rt, hide);
-        self.withheld = hide && self.base.is_some() && !self.offset.is_zero();
+        // Other overlays only know a move and a turn, not a tilt.
+        self.withheld = hide && !tilted && self.base.is_some() && !self.offset.is_zero();
         let target = (!self.offset.is_zero()).then_some(self.offset);
         // Not while a recenter is pending: SteamVR just wrote its new
         // centre, and saving now would overwrite it.
@@ -652,12 +754,15 @@ impl Engine {
         // (`save_refused`, set above).
         let settled =
             !self.save_refused && self.resync_at.is_none() && f.now - self.moved_at >= SETTLE_S;
-        if target != self.committed && settled && !self.save(rt, target) {
+        if !tilted && target != self.committed && settled && !self.save(rt, target) {
             self.moved_at = f.now; // try again in a moment
         }
-        // The toggle isn't carried into the next start, only your offset.
-        s.offsets.last = self.offset;
-        s.offsets.last.pos[1] += self.raised.unwrap_or(0.0);
+        // The height toggle and lying down aren't carried into the next
+        // start, only your offset (from before lying down).
+        if !tilted {
+            s.offsets.last = self.offset;
+            s.offsets.last.pos[1] += self.raised.unwrap_or(0.0);
+        }
         s.offsets.room = self.room();
     }
 
@@ -716,14 +821,12 @@ impl Engine {
         // that offset each time, and you drifted metres away (tester).
         if self.save_refused {
             let ours = |o: &Offset| {
-                live.is_some_and(|z| {
-                    z.abs_diff_eq(space::zero_poses(&b.standing, &b.seated, o).0, 1e-3)
-                })
+                live.is_some_and(|z| same_room(&z, &space::zero_poses(&b.standing, &b.seated, o).0))
             };
             if ours(&Offset::ZERO)
                 || ours(&self.offset)
                 || self.previewed.iter().any(|(_, o)| ours(o))
-                || live.is_some_and(|z| self.known_rooms.iter().any(|k| z.abs_diff_eq(*k, 1e-3)))
+                || live.is_some_and(|z| self.known_rooms.iter().any(|k| same_room(&z, k)))
             {
                 tracing::debug!("zero-pose check: SteamVR's room is one of our previews");
                 return false;
@@ -1199,6 +1302,7 @@ mod tests {
             Offset {
                 pos: [0.3, 0.0, 0.0],
                 yaw: 0.0,
+                ..Offset::ZERO
             },
             None,
         );
@@ -1225,6 +1329,7 @@ mod tests {
             Offset {
                 pos: [1.0, 0.0, 0.0],
                 yaw: 0.5,
+                ..Offset::ZERO
             },
             None,
         );
@@ -1251,6 +1356,7 @@ mod tests {
         let off = Offset {
             pos: [1.0, 0.0, 0.0],
             yaw: 0.5,
+            ..Offset::ZERO
         };
         let mut e = Engine::new(&rt, off, None);
         e.tick(&rt, &mut s, &frame(0.0));
@@ -1310,10 +1416,12 @@ mod tests {
         let start = Offset {
             pos: [0.96, -0.32, -2.91],
             yaw: 0.0,
+            ..Offset::ZERO
         };
         let moved = Offset {
             pos: [1.10, -0.10, -2.42],
             yaw: 0.0,
+            ..Offset::ZERO
         };
         let frame_hmd = |now: f64, reset: bool| Frame {
             zero_pose_reset: reset,
@@ -1385,6 +1493,7 @@ mod tests {
         let off = Offset {
             pos: [0.5, 0.0, 0.0],
             yaw: 0.0,
+            ..Offset::ZERO
         };
         let mut e = Engine::new(&rt, off, None);
         e.tick(&rt, &mut s, &frame(0.0));
@@ -1464,6 +1573,7 @@ mod tests {
             Offset {
                 pos: [0.5, 0.0, 0.0],
                 yaw: 0.0,
+                ..Offset::ZERO
             },
             None,
         );
@@ -1502,6 +1612,7 @@ mod tests {
         let off = Offset {
             pos: [0.5, 0.0, 0.0],
             yaw: 0.0,
+            ..Offset::ZERO
         };
         let mut e = Engine::new(&rt, off, None);
         e.tick(&rt, &mut s, &frame(0.0));
@@ -1580,6 +1691,162 @@ mod tests {
         assert!((e.offset.pos[1] + 1.0).abs() < 1e-5);
     }
 
+    /// Flat on your back at `x`, head 0.5 m up, feet toward -Z.
+    fn lying(now: f64, x: f32) -> Frame {
+        Frame {
+            hmd: Some(Affine3A::from_rotation_translation(
+                Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+                Vec3::new(x, 0.5, 0.0),
+            )),
+            ..frame(now)
+        }
+    }
+
+    fn lie_toggle(f: Frame) -> Frame {
+        Frame {
+            lie_toggle: true,
+            ..f
+        }
+    }
+
+    #[test]
+    fn lying_down_puts_you_upright_and_back() {
+        let rt = Fake::new(Affine3A::IDENTITY);
+        let mut s = settings();
+        let start = Offset {
+            pos: [0.3, 0.1, -0.2],
+            yaw: 0.8,
+            ..Offset::ZERO
+        };
+        let mut e = Engine::new(&rt, start, None);
+        e.tick(&rt, &mut s, &lying(0.0, 0.0));
+        e.tick(&rt, &mut s, &lying(1.0, 0.0));
+        let (saves, was) = (
+            *rt.commits.borrow(),
+            rt.standing(lying(0.0, 0.0).hmd.unwrap()),
+        );
+        e.tick(&rt, &mut s, &lie_toggle(lying(2.0, 0.0)));
+        let h = rt.standing(lying(0.0, 0.0).hmd.unwrap());
+        assert!((h.matrix3.y_axis - glam::Vec3A::Y).length() < 1e-3, "{h:?}");
+        assert!((h.translation.y - 1.6).abs() < 1e-3);
+        assert!((h.translation.x - was.translation.x).abs() < 1e-3);
+        // The horizon is where the feet pointed.
+        let feet = -was.matrix3.y_axis;
+        assert!((-h.matrix3.z_axis - feet).length() < 1e-3);
+        // Never saved (SteamVR would drop the tilt), nor kept for next time.
+        e.tick(&rt, &mut s, &lying(5.0, 0.0));
+        assert!(*rt.preview.borrow());
+        assert_eq!(*rt.commits.borrow(), saves);
+        assert_eq!(s.offsets.last, start);
+        // The dashboard needs a level world.
+        let dash = Frame {
+            dashboard_open: true,
+            ..lying(6.0, 0.0)
+        };
+        e.tick(&rt, &mut s, &dash);
+        assert!(!*rt.preview.borrow());
+        assert!(e.pause_correction().is_none());
+        e.tick(&rt, &mut s, &lying(7.0, 0.0));
+        assert!(*rt.preview.borrow());
+        e.tick(&rt, &mut s, &lie_toggle(lying(8.0, 0.0)));
+        let (a, b) = (e.offset.affine(), start.affine());
+        assert!(
+            !e.offset.is_tilted() && a.abs_diff_eq(b, 1e-3),
+            "{:?}",
+            e.offset
+        );
+    }
+
+    #[test]
+    fn sitting_up_after_moving_about_puts_the_floor_back() {
+        let rt = Fake::new(Affine3A::IDENTITY);
+        let mut s = settings();
+        let mut e = Engine::new(&rt, Offset::ZERO, None);
+        e.tick(&rt, &mut s, &lie_toggle(lying(0.0, 0.0)));
+        // Turn, drag, raise while lying; then sit up and level.
+        let hand = |y: f32, held| {
+            let mut f = lying(0.1, 0.0);
+            f.hands[1] = Some(at(0.2, y, 0.1));
+            f.grab[1] = held;
+            f
+        };
+        let turn = Frame {
+            snap: 1,
+            ..lying(0.1, 0.0)
+        };
+        e.tick(&rt, &mut s, &turn);
+        let h = rt.standing(turn.hmd.unwrap());
+        assert!(
+            (h.matrix3.y_axis - glam::Vec3A::Y).length() < 1e-3,
+            "upright"
+        );
+        e.tick(&rt, &mut s, &hand(0.5, true));
+        let held = rt.standing(at(0.2, 0.5, 0.1)).translation;
+        e.tick(&rt, &mut s, &hand(0.9, true));
+        let now = rt.standing(at(0.2, 0.9, 0.1)).translation;
+        assert!((held - now).length() < 1e-3, "the drag follows the hand");
+        let climb = Frame {
+            lift: 1.0,
+            ..lying(0.25, 0.0)
+        };
+        e.tick(&rt, &mut s, &climb);
+        // The height toggle (also one from before) leaves nothing behind.
+        for now in [0.26, 0.27] {
+            let f = Frame {
+                height_toggle: true,
+                ..lying(now, 0.0)
+            };
+            e.tick(&rt, &mut s, &f);
+        }
+        let up = frame(0.3); // head at 1.7 m
+        let there = rt.standing(up.hmd.unwrap()).translation;
+        e.tick(&rt, &mut s, &lie_toggle(up.clone()));
+        let h = rt.standing(up.hmd.unwrap()).translation;
+        assert!((h.y - 1.7).abs() < 1e-3, "floor back: {h}");
+        assert!((h.x - there.x).abs() < 1e-3 && (h.z - there.z).abs() < 1e-3);
+        assert!((e.offset.yaw - 45f32.to_radians()).abs() < 1e-3);
+    }
+
+    #[test]
+    fn standing_up_there_is_nothing_to_tilt() {
+        let rt = Fake::new(base());
+        let mut s = settings();
+        let mut e = Engine::new(&rt, Offset::ZERO, None);
+        let f = Frame {
+            hmd: Some(base() * at(0.0, 1.7, 0.0)),
+            ..frame(0.0)
+        };
+        e.tick(&rt, &mut s, &lie_toggle(f));
+        assert!(e.offset.is_zero());
+    }
+
+    #[test]
+    fn a_frame_copying_a_tilted_preview_is_not_a_recenter() {
+        let rt = Fake::new(Affine3A::IDENTITY);
+        let mut s = settings();
+        s.recenter.offsets = OnRecenter::Keep;
+        let mut e = Engine::new(&rt, Offset::ZERO, None);
+        let fr = |f: Frame| Frame {
+            self_recentering: true,
+            ..f
+        };
+        e.tick(&rt, &mut s, &fr(lie_toggle(lying(0.0, 0.0))));
+        let tilted = e.offset;
+        // SteamVR keeps the position and some yaw, no tilt.
+        let z = rt.working.borrow().0;
+        let flat = Affine3A::from_rotation_translation(Quat::IDENTITY, z.translation.into());
+        *rt.live.borrow_mut() = (flat, flat);
+        let reset = Frame {
+            zero_pose_reset: true,
+            ..lying(0.1, 0.0)
+        };
+        e.tick(&rt, &mut s, &fr(reset));
+        e.tick(&rt, &mut s, &fr(lying(9.0, 0.0)));
+        e.tick(&rt, &mut s, &fr(lying(9.1, 0.0)));
+        assert_eq!(e.offset, tilted);
+        assert!(rt.standing(lying(0.0, 0.0).hmd.unwrap()).translation.y > 1.59);
+    }
+
     #[test]
     fn lift_buttons_move_you_at_the_set_speed() {
         let rt = Fake::new(base());
@@ -1627,6 +1894,7 @@ mod tests {
         let off = Offset {
             pos: [-1.0, -0.3, -0.6],
             yaw: 0.5,
+            ..Offset::ZERO
         };
         let mut e = Engine::new(&rt, off, None);
         let open = |now| Frame {
@@ -1662,6 +1930,7 @@ mod tests {
         let off = Offset {
             pos: [1.0, 0.0, 0.0],
             yaw: 0.0,
+            ..Offset::ZERO
         };
         let mut e = Engine::new(&rt, off, None);
         for k in 0..20 {
@@ -1718,6 +1987,7 @@ mod tests {
             Offset {
                 pos: [2.0, 0.0, 0.0],
                 yaw: 0.0,
+                ..Offset::ZERO
             },
             None,
         );
@@ -1767,6 +2037,7 @@ mod tests {
         let off = Offset {
             pos: [1.5, 0.0, 0.0],
             yaw: 0.3,
+            ..Offset::ZERO
         };
         let mut e = Engine::new(&rt, off, None);
         e.tick(&rt, &mut s, &frame(0.0));
@@ -1799,6 +2070,7 @@ mod tests {
         let off = Offset {
             pos: [0.0, 0.0, 2.0],
             yaw: 0.0,
+            ..Offset::ZERO
         };
         let mut e = Engine::new(&rt, off, None);
         e.tick(&rt, &mut s, &frame(0.0));
@@ -1833,6 +2105,7 @@ mod tests {
             let off = Offset {
                 pos: [0.0, -0.2, 0.5],
                 yaw: 0.0,
+                ..Offset::ZERO
             };
             let mut e = Engine::new(&rt, off, None);
             e.tick(&rt, &mut s, &frame(0.0));
@@ -1865,6 +2138,7 @@ mod tests {
             let off = Offset {
                 pos: [0.4, 0.0, -0.3],
                 yaw: 0.2,
+                ..Offset::ZERO
             };
             let mut e = Engine::new(&rt, off, None);
             e.tick(&rt, &mut s, &frame(0.0));
@@ -1899,6 +2173,7 @@ mod tests {
         let off = Offset {
             pos: [0.5, -0.2, -0.7],
             yaw: 0.3,
+            ..Offset::ZERO
         };
         let mut e = Engine::new(&rt, off, None);
         let f = frame;
@@ -1952,6 +2227,7 @@ mod tests {
         let off = Offset {
             pos: [0.4, -0.8, -1.0],
             yaw: 0.0,
+            ..Offset::ZERO
         };
         let mut e = Engine::new(&rt, off, None);
         e.tick(&rt, &mut s, &frame(0.0));
@@ -2001,6 +2277,7 @@ mod tests {
         let off = Offset {
             pos: [0.0, -0.5, 0.0],
             yaw: 0.0,
+            ..Offset::ZERO
         };
         let mut e = Engine::new(&rt, off, None);
         for k in 0..20 {
@@ -2028,6 +2305,7 @@ mod tests {
         let off = Offset {
             pos: [0.2, -0.3, -1.0],
             yaw: 0.0,
+            ..Offset::ZERO
         };
         let mut e = Engine::new(&rt, off, None);
         let f = |now| Frame {
@@ -2089,6 +2367,7 @@ mod tests {
         let halfway = Offset {
             pos: [off.pos[0], off.pos[1], off.pos[2] / 2.0],
             yaw: 0.0,
+            ..Offset::ZERO
         };
         let probe = at(0.0, 1.0, 0.0);
         let want = space::zero_poses(&base(), &base(), &off).0.inverse() * probe;
@@ -2120,6 +2399,7 @@ mod tests {
         let start = Offset {
             pos: [0.4, -0.3, 0.0],
             yaw: 0.5,
+            ..Offset::ZERO
         };
         let mut e = Engine::new(&rt, start, None);
         let mut f = frame(0.0);
@@ -2229,6 +2509,7 @@ mod tests {
         let off = Offset {
             pos: [0.4, 0.0, -1.0],
             yaw: 0.0,
+            ..Offset::ZERO
         };
         let mut e = Engine::new(&rt, off, None);
         for k in 0..3 {
@@ -2265,6 +2546,7 @@ mod tests {
         let off = Offset {
             pos: [0.4, 0.0, -1.0],
             yaw: 0.0,
+            ..Offset::ZERO
         };
         let rt = Fake::new(base());
         s.boundary.custom_area = true;
@@ -2284,6 +2566,7 @@ mod tests {
         let off = Offset {
             pos: [0.4, 0.0, -1.0],
             yaw: 0.0,
+            ..Offset::ZERO
         };
         let mut e = Engine::new(&rt, off, None);
         e.tick(&rt, &mut s, &on_frame(0.0));

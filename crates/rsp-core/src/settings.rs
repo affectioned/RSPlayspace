@@ -11,6 +11,7 @@ pub struct Settings {
     pub grab: GrabCfg,
     pub turn: TurnCfg,
     pub height: HeightCfg,
+    pub lying: LyingCfg,
     pub recenter: RecenterCfg,
     pub autoturn: AutoTurnCfg,
     pub floor: FloorCfg,
@@ -154,6 +155,20 @@ impl Default for HeightCfg {
             toggle_m: 0.4,
             speed: 0.5,
         }
+    }
+}
+
+/// Lying down: the world tilted to your head.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LyingCfg {
+    /// Your eyes' height above the floor while it's on, metres.
+    pub eye_m: f32,
+}
+
+impl Default for LyingCfg {
+    fn default() -> Self {
+        Self { eye_m: 1.6 }
     }
 }
 
@@ -484,6 +499,7 @@ turn_with_hand = true
             offset: Offset {
                 pos: [0.1, 0.0, -0.5],
                 yaw: 1.0,
+                ..Offset::ZERO
             },
         });
         s.floor.last_fix = Some(0.03);

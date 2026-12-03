@@ -219,6 +219,7 @@ fn screenshots(dir: &Path) -> Result<()> {
         offset: Offset {
             pos: [-0.4, 0.0, 1.1],
             yaw: 0.5,
+            ..Offset::ZERO
         },
     });
     for (name, pos, yaw) in [
@@ -227,7 +228,11 @@ fn screenshots(dir: &Path) -> Result<()> {
     ] {
         s.offsets.profiles.push(rsp_core::settings::Profile {
             name: name.into(),
-            offset: Offset { pos, yaw },
+            offset: Offset {
+                pos,
+                yaw,
+                ..Offset::ZERO
+            },
         });
     }
     s.floor.last_fix = Some(0.023);
@@ -240,6 +245,7 @@ fn screenshots(dir: &Path) -> Result<()> {
     let offset = Offset {
         pos: [-0.3, 0.05, 1.2],
         yaw: 0.26,
+        ..Offset::ZERO
     };
     // About as a GitHub build: up to date, a test build found and
     // downloading in the background, then installed and waiting for the

@@ -21,6 +21,7 @@ pub static SCHEMA: Schema = Schema {
         "grab",
         "turn",
         "height",
+        "lying",
         "recenter",
         "autoturn",
         // Put the last offset back at start (the switch, not the offset).
@@ -132,6 +133,7 @@ mod tests {
         mine.offsets.last = Offset {
             pos: [1.0, 0.0, 2.0],
             yaw: 0.5,
+            ..Offset::ZERO
         };
         hub.exchange(&mut mine);
         let take = |p: &str, v: Value| Field {

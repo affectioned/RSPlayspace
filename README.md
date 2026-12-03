@@ -76,6 +76,9 @@ OVR Advanced Settings is a big settings suite, and I only used it to move my pla
 - **Height buttons:** a toggle that lifts you by a set amount and puts you
   back (stand tall while you sit), and move up / down while held (bind them
   in SteamVR's controller bindings)
+- **Lying down:** turns the world to your head, so you stand upright in it
+  while you lie in bed, at an eye height you set; press again and the floor
+  is level and back where it was (bind it in SteamVR's controller bindings)
 - **Fix floor:** lay a controller on the floor and press Fix floor (Index
   and Vive controllers' shapes are known). Undo puts back your room setup
   exactly as it was before the first fix
