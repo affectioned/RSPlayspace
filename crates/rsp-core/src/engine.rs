@@ -744,8 +744,7 @@ impl Engine {
         let tilted = self.offset.is_tilted();
         let hide = (self.save_refused || tilted) && f.dashboard_open;
         self.apply(rt, hide);
-        // Other overlays only know a move and a turn, not a tilt.
-        self.withheld = hide && !tilted && self.base.is_some() && !self.offset.is_zero();
+        self.withheld = hide && self.base.is_some() && !self.offset.is_zero();
         let target = (!self.offset.is_zero()).then_some(self.offset);
         // Not while a recenter is pending: SteamVR just wrote its new
         // centre, and saving now would overwrite it.
@@ -898,10 +897,10 @@ impl Engine {
     /// While the offset is withheld for the SteamVR dashboard (preview
     /// only headsets), the transform from the standing frame with the
     /// offset to the live one: what other overlays need to stay put.
-    /// Never `Some` where saves work.
+    /// Where saves work, only while lying down.
     pub fn pause_correction(&self) -> Option<Correction> {
-        let b = self.base.filter(|_| self.withheld)?;
-        Some(Correction::of(&b.standing, &b.seated, &self.offset))
+        let live = self.committed.unwrap_or(Offset::ZERO);
+        self.withheld.then(|| Correction::of(&live, &self.offset))
     }
 
     /// The room setup without our offset, while one is saved into it.
@@ -1745,8 +1744,12 @@ mod tests {
         };
         e.tick(&rt, &mut s, &dash);
         assert!(!*rt.preview.borrow());
-        assert!(e.pause_correction().is_none());
+        // Other overlays hear how to stay where they were.
+        let d = e.pause_correction().unwrap().affine();
+        let head = lying(0.0, 0.0).hmd.unwrap();
+        assert!((d * h).abs_diff_eq(rt.standing(head), 1e-3));
         e.tick(&rt, &mut s, &lying(7.0, 0.0));
+        assert!(e.pause_correction().is_none());
         assert!(*rt.preview.borrow());
         e.tick(&rt, &mut s, &lie_toggle(lying(8.0, 0.0)));
         let (a, b) = (e.offset.affine(), start.affine());

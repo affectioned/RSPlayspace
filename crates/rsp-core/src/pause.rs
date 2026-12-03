@@ -9,11 +9,13 @@
 //!
 //! ```text
 //! p_live = D · p_virtual        p_virtual = D⁻¹ · p_live
-//! D = Zlive⁻¹ · Zoffset         (Zoffset = base · O, Zlive = base)
+//! D = Zlive⁻¹ · Zoffset         (Zoffset = base · O, Zlive = base · saved)
 //! ```
 //!
-//! `D` is a rigid transform, yaw about +Y plus a translation, published
-//! as x, y, z, yaw through IVRSettings (see [`Feed`] for the keys).
+//! `D` is a rigid transform, `T · Ry(yaw) · tilt` like an [`Offset`] (the
+//! tilt only while lying down), published as x, y, z, yaw, tilt x and z
+//! through IVRSettings (see [`Feed`] for the keys). Lying down pauses on
+//! every headset, also where the offset itself is saved.
 
 use crate::space::{self, Offset};
 use glam::Affine3A;
@@ -25,6 +27,8 @@ pub const KEY_X: &str = "roomPauseX";
 pub const KEY_Y: &str = "roomPauseY";
 pub const KEY_Z: &str = "roomPauseZ";
 pub const KEY_YAW: &str = "roomPauseYaw";
+pub const KEY_TILT_X: &str = "roomPauseTiltX";
+pub const KEY_TILT_Z: &str = "roomPauseTiltZ";
 /// Seconds since we started; only has to *change* at least once a second
 /// while the pause is active (readers compare against their own clock).
 pub const KEY_BEAT: &str = "roomPauseBeat";
@@ -40,41 +44,53 @@ pub struct Correction {
     pub z: f32,
     /// Radians about +Y.
     pub yaw: f32,
+    /// [`Offset::tilt`].
+    pub tilt: [f32; 2],
 }
 
 impl Correction {
-    /// `D` for a base room and the offset being withheld.
-    pub fn of(base: &Affine3A, base_seated: &Affine3A, off: &Offset) -> Correction {
-        let with_offset = space::zero_poses(base, base_seated, off).0;
-        let d = base.inverse() * with_offset;
+    /// `D` for the offset SteamVR shows now (`live`, zero for the plain
+    /// room) and the one being withheld.
+    pub fn of(live: &Offset, off: &Offset) -> Correction {
+        let o = if *live == Offset::ZERO {
+            *off
+        } else {
+            Offset::from_affine_tilted(&(live.affine().inverse() * off.affine()))
+        };
         Correction {
-            x: d.translation.x,
-            y: d.translation.y,
-            z: d.translation.z,
-            yaw: space::wrap(space::yaw_of(&d)),
+            x: o.pos[0],
+            y: o.pos[1],
+            z: o.pos[2],
+            yaw: space::wrap(o.yaw),
+            tilt: o.tilt,
         }
     }
 
-    /// `D` as a transform (what a reader builds from the four keys).
+    /// `D` as a transform (what a reader builds from the keys).
     pub fn affine(&self) -> Affine3A {
         Offset {
             pos: [self.x, self.y, self.z],
             yaw: self.yaw,
-            ..Offset::ZERO
+            tilt: self.tilt,
         }
         .affine()
     }
 
     fn close(&self, o: &Correction) -> bool {
         let c = |a: f32, b: f32| (a - b).abs() < 1e-4;
-        c(self.x, o.x) && c(self.y, o.y) && c(self.z, o.z) && c(self.yaw, o.yaw)
+        c(self.x, o.x)
+            && c(self.y, o.y)
+            && c(self.z, o.z)
+            && c(self.yaw, o.yaw)
+            && c(self.tilt[0], o.tilt[0])
+            && c(self.tilt[1], o.tilt[1])
     }
 }
 
 /// One settings write.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Write {
-    /// The four floats, then `roomPauseActive = true` (in that order).
+    /// The six floats, then `roomPauseActive = true` (in that order).
     Correction(Correction),
     /// `roomPauseActive = false`.
     Inactive,
@@ -139,7 +155,7 @@ mod tests {
             yaw: 0.5,
             ..Offset::ZERO
         };
-        let d = Correction::of(&base(), &base(), &off);
+        let d = Correction::of(&Offset::ZERO, &off);
         assert!((d.x + 1.0).abs() < 1e-5 && (d.y + 0.3).abs() < 1e-5 && (d.z + 0.6).abs() < 1e-5);
         assert!((d.yaw - 0.5).abs() < 1e-5);
         // D · (1, 2, 3) with yaw 0.5: x = cos*1 + sin*3, z = -sin*1 + cos*3.
@@ -147,6 +163,38 @@ mod tests {
         let (s, c) = 0.5f32.sin_cos();
         let want = Vec3::new(c + 3.0 * s - 1.0, 2.0 - 0.3, -s + 3.0 * c - 0.6);
         assert!((p - want).length() < 1e-5, "{p:?} vs {want:?}");
+    }
+
+    /// Shared with RSOverlay's tests too: lying on your back.
+    #[test]
+    fn shared_tilted_test_vector() {
+        let off = Offset {
+            pos: [-1.0, -0.3, -0.6],
+            yaw: 0.5,
+            tilt: [std::f32::consts::FRAC_PI_2, 0.0],
+        };
+        let d = Correction::of(&Offset::ZERO, &off);
+        let p = d.affine().transform_point3(Vec3::new(1.0, 2.0, 3.0));
+        let (s, c) = 0.5f32.sin_cos();
+        let want = Vec3::new(c + 2.0 * s - 1.0, -3.0 - 0.3, -s + 2.0 * c - 0.6);
+        assert!((p - want).length() < 1e-5, "{p:?} vs {want:?}");
+    }
+
+    #[test]
+    fn a_saved_offset_is_taken_out_of_the_correction() {
+        let saved = Offset {
+            pos: [0.4, 0.1, -0.2],
+            yaw: 0.7,
+            ..Offset::ZERO
+        };
+        let off = Offset {
+            pos: [0.9, -0.5, 0.3],
+            yaw: 0.6,
+            tilt: [1.2, -0.4],
+        };
+        let (zl, zv) = (base() * saved.affine(), base() * off.affine());
+        let d = Correction::of(&saved, &off).affine();
+        assert!((zl * d).abs_diff_eq(zv, 1e-5));
     }
 
     #[test]
@@ -160,7 +208,7 @@ mod tests {
         let raw = Affine3A::from_translation(Vec3::new(2.0, 1.0, -3.0));
         let live = zl.inverse() * raw;
         let virt = zv.inverse() * raw;
-        let d = Correction::of(&base(), &base(), &off).affine();
+        let d = Correction::of(&Offset::ZERO, &off).affine();
         assert!((d * virt).abs_diff_eq(live, 1e-5));
     }
 

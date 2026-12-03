@@ -752,6 +752,8 @@ fn publish_pause(vs: &rsp_openvr::VrSettings, w: pause::Write) {
             vs.set_f32(SECTION, KEY_Y, d.y);
             vs.set_f32(SECTION, KEY_Z, d.z);
             vs.set_f32(SECTION, KEY_YAW, d.yaw);
+            vs.set_f32(SECTION, KEY_TILT_X, d.tilt[0]);
+            vs.set_f32(SECTION, KEY_TILT_Z, d.tilt[1]);
             vs.set_bool(SECTION, KEY_ACTIVE, true);
         }
         Write::Inactive => {
