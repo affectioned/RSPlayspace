@@ -48,6 +48,21 @@
       "requirement": "optional"
     },
     {
+      "name": "/actions/main/in/HeightToggle",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/main/in/MoveUp",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/main/in/MoveDown",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
       "name": "/actions/main/in/ResetOffset",
       "type": "boolean",
       "requirement": "optional"
@@ -73,6 +88,9 @@
       "/actions/main/in/SnapTurnRight": "Snap turn right",
       "/actions/main/in/SmoothTurnLeft": "Smooth turn left (hold)",
       "/actions/main/in/SmoothTurnRight": "Smooth turn right (hold)",
+      "/actions/main/in/HeightToggle": "Height toggle (sit / stand)",
+      "/actions/main/in/MoveUp": "Move up (hold)",
+      "/actions/main/in/MoveDown": "Move down (hold)",
       "/actions/main/in/ResetOffset": "Reset offset",
       "/actions/main/in/AutoTurnToggle": "Auto-turn on / off"
     }

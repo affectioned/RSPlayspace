@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 pub struct Settings {
     pub grab: GrabCfg,
     pub turn: TurnCfg,
+    pub height: HeightCfg,
     pub recenter: RecenterCfg,
     pub autoturn: AutoTurnCfg,
     pub floor: FloorCfg,
@@ -133,6 +134,25 @@ impl Default for TurnCfg {
             snap_deg: 45.0,
             smooth_dps: 90.0,
             pivot: Pivot::Head,
+        }
+    }
+}
+
+/// Height buttons (no default bindings).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HeightCfg {
+    /// The height toggle lifts you by this much, metres (negative lowers).
+    pub toggle_m: f32,
+    /// Move up / down buttons, metres per second.
+    pub speed: f32,
+}
+
+impl Default for HeightCfg {
+    fn default() -> Self {
+        Self {
+            toggle_m: 0.4,
+            speed: 0.5,
         }
     }
 }

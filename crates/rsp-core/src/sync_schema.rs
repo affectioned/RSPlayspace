@@ -20,6 +20,7 @@ pub static SCHEMA: Schema = Schema {
         // Grab, turn, recenter and auto-turn preferences.
         "grab",
         "turn",
+        "height",
         "recenter",
         "autoturn",
         // Put the last offset back at start (the switch, not the offset).

@@ -204,6 +204,9 @@ fn write_if_changed(path: &Path, body: &[u8]) -> std::io::Result<()> {
 struct Actions {
     grab: rsp_openvr::Action,
     snap_l: rsp_openvr::Action,
+    height: rsp_openvr::Action,
+    up: rsp_openvr::Action,
+    down: rsp_openvr::Action,
     snap_r: rsp_openvr::Action,
     smooth_l: rsp_openvr::Action,
     smooth_r: rsp_openvr::Action,
@@ -366,6 +369,9 @@ pub fn run(
     let act = Actions {
         grab: a("Grab")?,
         snap_l: a("SnapTurnLeft")?,
+        height: a("HeightToggle")?,
+        up: a("MoveUp")?,
+        down: a("MoveDown")?,
         snap_r: a("SnapTurnRight")?,
         smooth_l: a("SmoothTurnLeft")?,
         smooth_r: a("SmoothTurnRight")?,
@@ -555,6 +561,9 @@ pub fn run(
             smooth,
             reset_pressed: pressed(act.reset),
             autoturn_toggle: pressed(act.autoturn),
+            height_toggle: pressed(act.height),
+            lift: input.digital(act.up, None).held() as i32 as f32
+                - input.digital(act.down, None).held() as i32 as f32,
             zero_pose_reset: ev.zero_pose_reset,
             // Asked only when a reset arrives (an IPC call, not every frame).
             fallback_universe: ev.zero_pose_reset
@@ -771,7 +780,7 @@ fn handle(act: Action, engine: &mut Engine, steam: &Steam, s: &mut Settings) {
         }
         Action::LoadProfile(i) => {
             if let Some(p) = s.offsets.profiles.get(i) {
-                engine.offset = p.offset;
+                engine.load_offset(p.offset);
             }
         }
         Action::DeleteProfile(i) => {
@@ -900,7 +909,7 @@ mod tests {
     fn bindings_parse_and_cover_every_action() {
         let m: serde_json::Value = serde_json::from_str(super::MANIFEST[0].1).unwrap();
         let n = m["actions"].as_array().unwrap().len();
-        assert_eq!(n, 7);
+        assert_eq!(n, 10);
         for (name, body) in &super::MANIFEST[1..] {
             let b: serde_json::Value = serde_json::from_str(body).unwrap();
             let src = b["bindings"]["/actions/main"]["sources"]

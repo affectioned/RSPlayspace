@@ -129,6 +129,9 @@ pub struct Frame {
     pub smooth: f32,
     pub reset_pressed: bool,
     pub autoturn_toggle: bool,
+    pub height_toggle: bool,
+    /// Move up (+) or down (-): -1..1.
+    pub lift: f32,
     /// SteamVR events since the last frame.
     pub zero_pose_reset: bool,
     /// The headset was in Steam Link's fallback universe when the zero pose
@@ -201,6 +204,8 @@ const GLITCH_M: f32 = 100.0;
 
 pub struct Engine {
     pub offset: Offset,
+    /// How far the height toggle lifted you (`None` = off).
+    raised: Option<f32>,
     base: Option<Base>,
     /// What the preview shows (`None` = preview hidden: SteamVR shows
     /// its saved room setup).
@@ -269,6 +274,7 @@ impl Engine {
         }
         let mut e = Engine {
             offset,
+            raised: None,
             base: None,
             applied: None,
             committed: None,
@@ -353,7 +359,27 @@ impl Engine {
             tracing::info!("offset reset (was {:?})", self.offset);
         }
         self.offset = Offset::ZERO;
+        self.raised = None;
         self.grab = None;
+    }
+
+    /// Go to a saved offset.
+    pub fn load_offset(&mut self, o: Offset) {
+        self.offset = o;
+        self.raised = None;
+    }
+
+    /// Height toggle: up by `m`, and back down by the same amount even if
+    /// the setting changed meanwhile.
+    fn toggle_height(&mut self, m: f32) {
+        // Moving the world down lifts you.
+        match self.raised.take() {
+            Some(was) => self.offset.pos[1] += was,
+            None => {
+                self.offset.pos[1] -= m;
+                self.raised = Some(m);
+            }
+        }
     }
 
     /// Start measuring the floor (both controllers, the lower one lying
@@ -432,6 +458,7 @@ impl Engine {
             tracing::info!("room setup done: new room, offset cleared");
             self.room_setup = false;
             self.offset = Offset::ZERO;
+            self.raised = None;
             self.read_base(rt);
         }
         self.status.room_setup = self.room_setup;
@@ -535,6 +562,12 @@ impl Engine {
                     pivot,
                 );
             }
+            if f.height_toggle {
+                self.toggle_height(s.height.toggle_m);
+            }
+            if f.lift != 0.0 {
+                self.offset.pos[1] -= f.lift.clamp(-1.0, 1.0) * s.height.speed * dt;
+            }
             if let Some(h) = head_room {
                 let p = Vec2::new(h.translation.x, h.translation.z);
                 let mut cfg = s.autoturn.clone();
@@ -622,7 +655,9 @@ impl Engine {
         if target != self.committed && settled && !self.save(rt, target) {
             self.moved_at = f.now; // try again in a moment
         }
+        // The toggle isn't carried into the next start, only your offset.
         s.offsets.last = self.offset;
+        s.offsets.last.pos[1] += self.raised.unwrap_or(0.0);
         s.offsets.room = self.room();
     }
 
@@ -1517,6 +1552,48 @@ mod tests {
                 && (after.translation.z - before.z).abs() < 1e-4
         );
         assert!((e.offset.yaw - 45f32.to_radians()).abs() < 1e-5);
+    }
+
+    #[test]
+    fn height_toggle_lifts_you_and_puts_you_back() {
+        let rt = Fake::new(base());
+        let mut s = settings();
+        let mut e = Engine::new(&rt, Offset::ZERO, None);
+        let press = |now| Frame {
+            height_toggle: true,
+            ..frame(now)
+        };
+        let head = at(0.0, 1.7, 0.0);
+        let before = rt.standing(head).translation.y;
+        e.tick(&rt, &mut s, &press(0.0));
+        let up = rt.standing(head).translation.y - before;
+        assert!((up - 0.4).abs() < 1e-4, "lifted {up}");
+        assert!(s.offsets.last.is_zero(), "not carried into the next start");
+        // The setting changes meanwhile: still back to where you were.
+        s.height.toggle_m = 1.0;
+        e.tick(&rt, &mut s, &press(0.1));
+        assert!(e.offset.is_zero());
+        // A reset while up: the next press lifts again.
+        e.tick(&rt, &mut s, &press(0.2));
+        e.reset_offset();
+        e.tick(&rt, &mut s, &press(0.3));
+        assert!((e.offset.pos[1] + 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn lift_buttons_move_you_at_the_set_speed() {
+        let rt = Fake::new(base());
+        let mut s = settings();
+        let mut e = Engine::new(&rt, Offset::ZERO, None);
+        for k in 0..=20 {
+            let lift = 1.0;
+            let f = Frame {
+                lift,
+                ..frame(k as f64 * 0.05)
+            };
+            e.tick(&rt, &mut s, &f);
+        }
+        assert!((e.offset.pos[1] + 0.5).abs() < 1e-3, "{:?}", e.offset);
     }
 
     #[test]

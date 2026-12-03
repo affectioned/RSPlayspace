@@ -73,6 +73,9 @@ OVR Advanced Settings is a big settings suite, and I only used it to move my pla
   relocalising) and resets it elsewhere; or always keep / always reset
 - **Snap and smooth turn** about your head or the playspace centre
   (bind them in SteamVR's controller bindings)
+- **Height buttons:** a toggle that lifts you by a set amount and puts you
+  back (stand tall while you sit), and move up / down while held (bind them
+  in SteamVR's controller bindings)
 - **Fix floor:** lay a controller on the floor and press Fix floor (Index
   and Vive controllers' shapes are known). Undo puts back your room setup
   exactly as it was before the first fix
@@ -275,5 +278,5 @@ contains no code from OpenVR Advanced Settings (GPL-3.0).
 
 Bundled third-party assets keep their own licences:
 
-- Fonts: Inter, SIL Open Font License (`crates/rsp-app/fonts/`)
+- Fonts: Inter, SIL Open Font License (`crates/rsp-app/fonts/`); other scripts use the system's installed fonts
 - Icons: [Tabler Icons](https://tabler.io/icons), MIT (`crates/rsp-app/icons/`)

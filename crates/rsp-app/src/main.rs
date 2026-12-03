@@ -11,6 +11,7 @@
 
 mod gpu;
 mod steady;
+mod sysfonts;
 mod ui;
 mod update;
 mod vr;

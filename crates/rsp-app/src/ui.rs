@@ -75,6 +75,15 @@ fn install_fonts(ctx: &egui::Context) {
     fonts
         .families
         .insert(egui::FontFamily::Name("medium".into()), chain);
+    // Last: the system's fonts for other scripts.
+    for f in crate::sysfonts::fallbacks() {
+        let mut data = egui::FontData::from_static(f.bytes);
+        data.index = f.index;
+        fonts.font_data.insert(f.name.clone(), data);
+        for family in fonts.families.values_mut() {
+            family.push(f.name.clone());
+        }
+    }
     ctx.set_fonts(fonts);
 }
 
@@ -750,6 +759,15 @@ fn move_page(ui: &mut egui::Ui, s: &mut Settings, v: &View, out: &mut Vec<Action
             if v.preview_only {
                 note(ui, "Paused while this dashboard is open, back when you close it. The Steam Frame keeps its own room setup and puts it back if an app changes it, so your offset is shown on top of it instead. SteamVR places the dashboard from that room setup, so with the offset showing it would open out of reach.");
             }
+        });
+        card(&mut c[0], icons::FLOOR, "Height buttons", |ui| {
+            let mut cm = s.height.toggle_m * 100.0;
+            slider_row(ui, "Toggle", egui::Slider::new(&mut cm, -100.0..=100.0).step_by(5.0).fixed_decimals(0).suffix(" cm"));
+            if cm != s.height.toggle_m * 100.0 {
+                s.height.toggle_m = cm / 100.0;
+            }
+            slider_row(ui, "Up / down", egui::Slider::new(&mut s.height.speed, 0.1..=3.0).step_by(0.1).fixed_decimals(1).suffix(" m/s"));
+            note(ui, "The toggle lifts you by this much and puts you back: stand tall while you sit. No default buttons: bind Height toggle, Move up and Move down in Controller bindings.");
         });
         card(&mut c[1], icons::HEADSET, "When SteamVR recenters", |ui| {
             ui.horizontal(|ui| {

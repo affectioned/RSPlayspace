@@ -26,6 +26,9 @@ egui_extras.workspace = true
 wgpu.workspace = true
 pollster.workspace = true
 png = "0.17"
+# System fallback fonts: check they parse (egui's own version), map them.
+ab_glyph = "0.2"
+memmap2 = "0.9"
 rsp-core.workspace = true
 rsp-openvr.workspace = true
 
@@ -35,6 +38,7 @@ d3d12 = "0.19"
 winapi = { version = "0.3", features = ["d3d12", "dxgi", "dxgitype", "dxgiformat", "unknwnbase"] }
 windows = { workspace = true, features = [
     "Win32_System_Threading",
+    "Win32_Globalization",
     "Win32_Security",
     # The updater: WinHTTP for GitHub, CNG for SHA-256, the shell to open
     # the release page / issues / logs.
