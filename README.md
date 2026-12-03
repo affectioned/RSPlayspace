@@ -21,6 +21,13 @@ Alternative to **OVR Advanced Settings** · Free · Windows · SteamVR · MIT OR
 - Optionally turn the world with your wrist
 - See and nudge your offset in 10 cm steps
 - Save offsets by name and bring the last one back at start
+- Height buttons: stand tall while you sit, and back
+
+**Lying down**
+
+- Tilts the world to your head, so you stand upright in it from bed
+- Press again and the floor is level and back where it was
+- New, and not tried in a headset yet: reports welcome
 
 **Turn**
 
