@@ -81,6 +81,13 @@ fn m(a: &Affine3A) -> HmdMatrix34_t {
 }
 
 impl Runtime for Steam<'_> {
+    fn live_seated(&self) -> Option<Affine3A> {
+        // No room setup: the room is raw space and never moves.
+        if self.no_room.get() {
+            return Some(Affine3A::IDENTITY);
+        }
+        self.setup.live_seated_zero_pose().map(|p| from_m34(&p.m))
+    }
     fn working_zero(&self) -> (Option<Affine3A>, Option<Affine3A>) {
         let r = |u| self.setup.working_zero_pose(u).map(|p| from_m34(&p.m));
         let (st, se) = (r(Universe::Standing), r(Universe::Seated));

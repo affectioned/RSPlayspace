@@ -24,6 +24,9 @@ use glam::{Affine3A, Vec2, Vec3};
 pub trait Runtime {
     /// Working zero poses (standing, seated): standing/seated → raw.
     fn working_zero(&self) -> (Option<Affine3A>, Option<Affine3A>);
+    /// The live seated zero pose (seated → raw), read without touching
+    /// the working copy (previews don't show in it). A recenter moves it.
+    fn live_seated(&self) -> Option<Affine3A>;
     fn set_working_zero(&self, standing: &Affine3A, seated: &Affine3A);
     fn show_preview(&self, on: bool);
     /// Working copy back to live.
@@ -246,6 +249,9 @@ pub struct Engine {
     /// the dashboard opened out of reach (tester). Absolute, so they
     /// still match after the base changes.
     known_rooms: Vec<Affine3A>,
+    /// The live seated zero pose at the last check: unchanged means a
+    /// zero-pose event wasn't a recenter, no revert needed to find out.
+    live_seen: Option<Affine3A>,
     /// When `applied` last changed.
     applied_at: f64,
     /// The dashboard was open last tick (for the log).
@@ -301,6 +307,7 @@ impl Engine {
             save_refused: false,
             previewed: Default::default(),
             known_rooms: Vec::new(),
+            live_seen: None,
             applied_at: 0.0,
             dash_was_open: false,
             withheld: false,
@@ -336,6 +343,7 @@ impl Engine {
                 }
                 self.preview_gone(); // against the old base
                 self.base = Some(Base { standing, seated });
+                self.live_seen = rt.live_seated();
                 self.remember_room(standing);
                 self.walls = walls_from_quads(&rt.live_bounds());
                 self.committed = None;
@@ -797,6 +805,22 @@ impl Engine {
     /// echoed every 1.5 s on the Steam Frame.) Leaves the working copy
     /// = live; the next `apply` puts the preview back.
     fn live_moved(&mut self, rt: &dyn Runtime) -> bool {
+        // First without touching anything: reverting the working copy to
+        // read the live room drops the preview, which put the player back
+        // in the unmoved room for a moment on every zero-pose event (tester
+        // "teleported" every few seconds: SteamVR sends one each time a
+        // base station drops in or out of view).
+        // Only while nothing is saved: after a save the revert is what
+        // shows whether SteamVR undid it (and with a working save, live
+        // and the working copy are the same room anyway).
+        let seated = rt.live_seated();
+        if let (Some(now), Some(seen), None) = (seated, self.live_seen, self.committed) {
+            if same_room(&now, &seen) {
+                tracing::debug!("zero-pose check: live room unchanged, not a recenter");
+                return false;
+            }
+        }
+        self.live_seen = seated;
         rt.revert();
         self.preview_gone();
         let Some(b) = self.base else { return true };
@@ -1174,6 +1198,8 @@ mod tests {
         no_room: RefCell<bool>,
         /// Times the working bounds were written.
         bound_sets: RefCell<u32>,
+        live_reads: RefCell<u32>,
+        reverts: RefCell<u32>,
     }
 
     impl Fake {
@@ -1195,6 +1221,10 @@ mod tests {
     }
 
     impl Runtime for Fake {
+        fn live_seated(&self) -> Option<Affine3A> {
+            *self.live_reads.borrow_mut() += 1;
+            Some(self.live.borrow().1)
+        }
         fn working_zero(&self) -> (Option<Affine3A>, Option<Affine3A>) {
             if *self.garbage.borrow() {
                 let g = space::from_m34(&[
@@ -1214,6 +1244,7 @@ mod tests {
             *self.preview.borrow_mut() = on;
         }
         fn revert(&self) {
+            *self.reverts.borrow_mut() += 1;
             *self.working.borrow_mut() = *self.live.borrow();
             self.bounds.borrow_mut().clear();
             *self.area.borrow_mut() = Some((3.0, 3.0));
@@ -1455,6 +1486,47 @@ mod tests {
         assert!(z
             .unwrap()
             .abs_diff_eq(space::zero_poses(&recentred, &recentred, &off).0, 1e-4));
+    }
+
+    #[test]
+    fn zero_pose_events_that_move_nothing_never_drop_the_preview() {
+        // Tester, PC streaming to a Steam Frame with Lighthouse trackers:
+        // SteamVR sends a zero-pose event each time a base station drops
+        // in or out of view. Checking each one by reverting the working
+        // copy teleported the player back to the unmoved room every time.
+        let rt = Fake::new(base());
+        let mut s = settings();
+        let off = Offset {
+            pos: [0.4, 0.3, -2.5],
+            yaw: 0.0,
+            ..Offset::ZERO
+        };
+        let fr = |now: f64, reset: bool| Frame {
+            zero_pose_reset: reset,
+            self_recentering: true,
+            ..frame(now)
+        };
+        let mut e = Engine::new(&rt, off, None);
+        for k in 0..10 {
+            e.tick(&rt, &mut s, &fr(k as f64 * 0.1, false));
+        }
+        let reverts = *rt.reverts.borrow();
+        let moved = *rt.working.borrow();
+        for k in 0..60 {
+            let t = 1.0 + k as f64 * 0.5;
+            e.tick(&rt, &mut s, &fr(t, k % 10 == 0));
+            assert!(*rt.preview.borrow(), "preview dropped at {t}");
+            assert!(rt.working.borrow().0.abs_diff_eq(moved.0, 1e-5), "moved back at {t}");
+        }
+        assert_eq!(*rt.reverts.borrow(), reverts, "the working copy was reverted");
+        assert!(*rt.live_reads.borrow() > 0);
+        assert_eq!(e.offset, off);
+        // A real recenter still counts.
+        let recentred = Affine3A::from_translation(Vec3::new(2.0, 0.0, 2.0));
+        *rt.live.borrow_mut() = (recentred, recentred);
+        e.tick(&rt, &mut s, &fr(40.0, true));
+        e.tick(&rt, &mut s, &fr(42.0, false));
+        assert!(e.base.unwrap().standing.abs_diff_eq(recentred, 1e-5));
     }
 
     #[test]

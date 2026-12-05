@@ -152,6 +152,15 @@ impl ChaperoneSetup<'_> {
         ok.then_some(m)
     }
 
+    /// Live seated zero pose (seated origin → raw tracking), straight
+    /// from the room setup: previews in the working copy don't show here.
+    pub fn live_seated_zero_pose(&self) -> Option<HmdMatrix34_t> {
+        let mut m = HmdMatrix34_t { m: [[0.0; 4]; 3] };
+        // SAFETY: slot 14; valid out-pointer.
+        let ok = unsafe { (self.t().GetLiveSeatedZeroPoseToRawTrackingPose)(&mut m) };
+        ok.then_some(m)
+    }
+
     pub fn set_working_zero_pose(&self, u: Universe, m: &HmdMatrix34_t) {
         // SAFETY: slots 11 / 12; `m` outlives the call.
         unsafe {
