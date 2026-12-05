@@ -1078,10 +1078,17 @@ impl Engine {
 
     fn custom_intact(&self, rt: &dyn Runtime, (w, d): (f32, f32)) -> bool {
         let close = |a: f32, b: f32| (a - b).abs() < 0.01;
-        rt.working_bounds().len() == 4
-            && rt
-                .working_play_area()
-                .is_some_and(|(x, z)| close(x, w) && close(z, d))
+        let quads = rt.working_bounds();
+        let area = rt.working_play_area();
+        // Without a room setup SteamVR reads nothing back from the working
+        // copy (no bounds, no size): nothing to compare, so trust what we
+        // put. Calling that "reverted" re-applied every 1.5 s, and each
+        // re-apply blinked the room (tester: "unusable" after coming back
+        // from AFK, PC streaming to the Frame without a room).
+        if quads.is_empty() && area.is_none() {
+            return true;
+        }
+        quads.len() == 4 && area.is_some_and(|(x, z)| close(x, w) && close(z, d))
     }
 
     /// Push the offset (and the custom play area) to SteamVR if either
@@ -1162,6 +1169,11 @@ mod tests {
         undo_saves: RefCell<bool>,
         bounds: RefCell<Vec<[[f32; 3]; 4]>>,
         area: RefCell<Option<(f32, f32)>>,
+        /// No room setup: the working copy's bounds and size read back
+        /// as nothing (what SteamVR does at calibration state 201).
+        no_room: RefCell<bool>,
+        /// Times the working bounds were written.
+        bound_sets: RefCell<u32>,
     }
 
     impl Fake {
@@ -1220,12 +1232,19 @@ mod tests {
         }
         fn force_bounds(&self, _: bool) {}
         fn working_bounds(&self) -> Vec<[[f32; 3]; 4]> {
+            if *self.no_room.borrow() {
+                return Vec::new();
+            }
             self.bounds.borrow().clone()
         }
         fn set_working_bounds(&self, q: &[[[f32; 3]; 4]]) {
+            *self.bound_sets.borrow_mut() += 1;
             *self.bounds.borrow_mut() = q.to_vec();
         }
         fn working_play_area(&self) -> Option<(f32, f32)> {
+            if *self.no_room.borrow() {
+                return None;
+            }
             Some(self.area.borrow().unwrap_or((3.0, 3.0)))
         }
         fn set_working_play_area(&self, x: f32, z: f32) {
@@ -2660,6 +2679,20 @@ mod tests {
         assert!(rt.working.borrow().0.abs_diff_eq(moved.0, 1e-5));
         assert!(*rt.preview.borrow());
         assert_eq!(*rt.commits.borrow(), 0);
+    }
+
+    #[test]
+    fn without_a_room_the_custom_area_is_put_once_not_every_check() {
+        let rt = Fake::new(base());
+        *rt.no_room.borrow_mut() = true;
+        let mut s = custom_settings();
+        let mut e = Engine::new(&rt, Offset::ZERO, None);
+        for k in 0..100 {
+            e.tick(&rt, &mut s, &on_frame(k as f64 * 0.1));
+        }
+        // Ten seconds: put once, never "reverted" (it can't be read back).
+        assert_eq!(*rt.bound_sets.borrow(), 1);
+        assert!(*rt.preview.borrow());
     }
 
     #[test]
