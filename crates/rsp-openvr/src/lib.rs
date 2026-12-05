@@ -1252,7 +1252,11 @@ impl<'a> System<'a> {
     /// Raw (uncalibrated) poses of the HMD and both hands, only where
     /// tracking is fully OK this frame. Raw space doesn't move with the
     /// playspace, so it's what playspace motion must be measured in.
-    pub fn raw_poses(&self) -> RawPoses {
+    /// `predict`: seconds ahead, normally [`System::seconds_to_photons`],
+    /// so the world follows the hand where the compositor draws it, not
+    /// where it was (on camera-tracked headsets like the Steam Frame the
+    /// gap is tens of ms: dragging up and down wobbled the world).
+    pub fn raw_poses(&self, predict: f32) -> RawPoses {
         let t = self.table();
         let mut poses = [sys::TrackedDevicePose_t {
             mDeviceToAbsoluteTracking: HmdMatrix34_t { m: [[0.0; 4]; 3] },
@@ -1266,7 +1270,7 @@ impl<'a> System<'a> {
         unsafe {
             (t.GetDeviceToAbsoluteTrackingPose)(
                 sys::ETrackingUniverseOrigin_RawAndUncalibrated,
-                0.0,
+                predict,
                 poses.as_mut_ptr(),
                 poses.len() as u32,
             );

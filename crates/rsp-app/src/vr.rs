@@ -549,7 +549,7 @@ pub fn run(
         }
         let held = |h| input.digital(act.grab, Some(h)).held();
         let pressed = |x| input.digital(x, None).pressed();
-        let poses = system.raw_poses();
+        let poses = system.raw_poses(system.seconds_to_photons());
         let raw = |p: Option<HmdMatrix34_t>| p.map(|p| from_m34(&p.m));
         let smooth = input.digital(act.smooth_l, None).held() as i32 as f32
             - input.digital(act.smooth_r, None).held() as i32 as f32;
