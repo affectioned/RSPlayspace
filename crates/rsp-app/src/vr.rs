@@ -227,7 +227,7 @@ struct SteamSettings<'a>(rsp_openvr::VrSettings<'a>);
 impl rsp_core::boundary::Store for SteamSettings<'_> {
     fn get(&self, k: &Key) -> Option<i32> {
         if k.is_bool {
-            self.0.get_bool(k.section, k.name).map(i32::from)
+            self.0.get_bool_or(k.section, k.name, k.default != 0).map(i32::from)
         } else {
             self.0.get_i32(k.section, k.name)
         }

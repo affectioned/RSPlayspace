@@ -48,6 +48,22 @@ impl VrSettings<'_> {
         })
     }
 
+    /// Like [`Self::get_bool`], but a setting nobody set and SteamVR has
+    /// no default for reads as `default`. PC SteamVR ships no default for
+    /// `steamvr/disableChaperone` (the Steam Frame's does), so "Turn off
+    /// the boundary" read nothing there and never wrote it (owner).
+    pub fn get_bool_or(&self, section: &str, key: &str, default: bool) -> Option<bool> {
+        let (s, k) = (CString::new(section).ok()?, CString::new(key).ok()?);
+        let mut err = sys::EVRSettingsError_None;
+        // SAFETY: slot 5; the strings outlive the call.
+        let v = unsafe { (self.t().GetBool)(s.as_ptr(), k.as_ptr(), &mut err) };
+        match err {
+            sys::EVRSettingsError_None => Some(v),
+            sys::EVRSettingsError_UnsetSettingHasNoDefault => Some(default),
+            _ => None,
+        }
+    }
+
     pub fn get_i32(&self, section: &str, key: &str) -> Option<i32> {
         // SAFETY: slot 6.
         Self::call(section, key, |s, k, e| unsafe {

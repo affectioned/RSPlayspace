@@ -582,6 +582,7 @@ impl Engine {
         }
         self.status.streaming = self.streaming;
         if self.streaming {
+            self.stream_custom_area(rt, s, f);
             return;
         }
         if self.base.is_none() && !self.read_base(rt) {
@@ -1041,6 +1042,40 @@ impl Engine {
     }
 
     /// Is our custom play area still the working copy's?
+    /// Streaming from a PC: everything else is paused, but the Frame
+    /// still draws its own boundary from its own room, so without the
+    /// custom play area its lines came back close around you (owner, PC
+    /// SteamVR set to 50 m). Keep just the area up, on SteamVR's own
+    /// zero pose (a revert first), so nothing moves; again after a
+    /// recenter, or if someone reverted it.
+    fn stream_custom_area(&mut self, rt: &dyn Runtime, s: &Settings, f: &Frame) {
+        let want = s
+            .boundary
+            .custom_size()
+            .filter(|_| f.self_recentering && !s.debug.try_saves);
+        let stale = match self.custom_put {
+            Some(put) if f.now - self.custom_checked >= CUSTOM_CHECK_S => {
+                self.custom_checked = f.now;
+                !self.custom_intact(rt, put)
+            }
+            _ => false,
+        };
+        if want == self.custom_put && !stale && !f.zero_pose_reset {
+            return;
+        }
+        rt.revert();
+        match want {
+            Some((w, d)) => {
+                rt.set_working_bounds(&custom_walls(w, d));
+                rt.set_working_play_area(w, d);
+                rt.show_preview(true);
+            }
+            None => rt.show_preview(false),
+        }
+        self.custom_checked = f.now;
+        self.custom_put = want;
+    }
+
     fn custom_intact(&self, rt: &dyn Runtime, (w, d): (f32, f32)) -> bool {
         let close = |a: f32, b: f32| (a - b).abs() < 0.01;
         rt.working_bounds().len() == 4
@@ -1638,6 +1673,43 @@ mod tests {
         assert_eq!(e.offset, off);
         // Shown again: previewed, or (headsets that keep saves) saved.
         assert!(*rt.preview.borrow() || e.committed == Some(off));
+    }
+
+    #[test]
+    fn streaming_keeps_the_custom_area_but_not_the_offset() {
+        let rt = Fake::new(base());
+        let mut s = custom_settings();
+        let off = Offset {
+            pos: [0.5, 0.0, 0.0],
+            ..Offset::ZERO
+        };
+        let mut e = Engine::new(&rt, off, None);
+        e.tick(&rt, &mut s, &on_frame(0.0));
+        assert!(has_custom(&rt));
+        let streaming = |t: f64| Frame {
+            streaming: true,
+            ..on_frame(t)
+        };
+        e.tick(&rt, &mut s, &streaming(0.1));
+        assert!(has_custom(&rt), "the Frame's own lines came back");
+        assert!(*rt.preview.borrow());
+        // SteamVR's own centre, not the offset.
+        let (st, _) = rt.working_zero();
+        assert!(st.unwrap().abs_diff_eq(base(), 1e-5), "offset shown while streaming");
+        // Someone reverts it: put back.
+        rt.revert();
+        e.tick(&rt, &mut s, &streaming(0.1 + CUSTOM_CHECK_S + 0.1));
+        assert!(has_custom(&rt));
+        // Turned off meanwhile: taken down.
+        s.boundary.custom_area = false;
+        e.tick(&rt, &mut s, &streaming(5.0));
+        assert!(!has_custom(&rt) && !*rt.preview.borrow());
+        // Back on the headset: offset and area return.
+        s.boundary.custom_area = true;
+        e.tick(&rt, &mut s, &on_frame(6.0));
+        e.tick(&rt, &mut s, &on_frame(6.1));
+        assert!(has_custom(&rt) && *rt.preview.borrow());
+        assert_eq!(e.offset, off);
     }
 
     #[test]

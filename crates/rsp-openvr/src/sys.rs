@@ -536,6 +536,7 @@ const _: () = {
 pub const IVRSettings_FnTable_Version: &[u8] = b"FnTable:IVRSettings_003 ";
 pub type EVRSettingsError = i32;
 pub const EVRSettingsError_None: EVRSettingsError = 0;
+pub const EVRSettingsError_UnsetSettingHasNoDefault: EVRSettingsError = 5;
 
 #[repr(C)]
 pub struct IVRSettingsFnTable {
