@@ -264,7 +264,13 @@ impl Grab {
         let frame = (self.zero * self.start.affine().inverse() * off.affine()).inverse();
         let now_in = frame.transform_point3(Vec3::from(hand_raw.translation));
         let was_pt = Vec3::from(was.translation);
-        let mut t = (now_in - was_pt) * axes.speed;
+        let hand = now_in - was_pt;
+        let mut t = hand * axes.speed;
+        // Height follows the hand 1:1. The speed is for covering ground;
+        // scaled, every dip of the hand while pulling yourself along
+        // lifted or sank the floor by speed × the dip (tester at 2.8×:
+        // the floor ended up far too high after walking).
+        t.y = hand.y;
         if !axes.horizontal {
             t.x = 0.0;
             t.z = 0.0;
@@ -407,6 +413,23 @@ mod tests {
             "{standing_before} vs {standing_after}"
         );
         assert!((off.yaw - start.yaw).abs() < 1e-6);
+    }
+
+    #[test]
+    fn speed_scales_ground_not_height() {
+        let g = Grab::new(&Affine3A::IDENTITY, Offset::ZERO, Affine3A::IDENTITY);
+        let hand = Affine3A::from_translation(Vec3::new(0.1, 0.1, 0.0));
+        let axes = GrabAxes {
+            horizontal: true,
+            vertical: true,
+            turn: false,
+            speed: 3.0,
+        };
+        let a = g.follow(&hand, axes, Vec3::ZERO);
+        let b = g.follow(&hand, GrabAxes { speed: 1.0, ..axes }, Vec3::ZERO);
+        assert!((a.pos[0] - 3.0 * b.pos[0]).abs() < 1e-5, "ground at 3x");
+        assert!((a.pos[1] - b.pos[1]).abs() < 1e-5, "height 1:1");
+        assert!(b.pos[1].abs() > 0.05);
     }
 
     #[test]
