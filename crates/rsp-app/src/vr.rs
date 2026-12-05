@@ -63,6 +63,17 @@ const ICON: &[u8] = include_bytes!("../assets/icon.png");
 struct Steam<'a> {
     setup: ChaperoneSetup<'a>,
     chaperone: Chaperone<'a>,
+    system: rsp_openvr::System<'a>,
+    /// Logged once: running on "no room" (see `working_zero`).
+    no_room: std::cell::Cell<bool>,
+}
+
+/// Two poses are the same within a millimetre / a milliradian.
+fn same_pose(a: &HmdMatrix34_t, b: &HmdMatrix34_t) -> bool {
+    a.m.iter()
+        .flatten()
+        .zip(b.m.iter().flatten())
+        .all(|(x, y)| (x - y).abs() < 1e-3)
 }
 
 fn m(a: &Affine3A) -> HmdMatrix34_t {
@@ -72,7 +83,28 @@ fn m(a: &Affine3A) -> HmdMatrix34_t {
 impl Runtime for Steam<'_> {
     fn working_zero(&self) -> (Option<Affine3A>, Option<Affine3A>) {
         let r = |u| self.setup.working_zero_pose(u).map(|p| from_m34(&p.m));
-        (r(Universe::Standing), r(Universe::Seated))
+        let (st, se) = (r(Universe::Standing), r(Universe::Seated));
+        if st.is_some() {
+            self.no_room.set(false);
+            return (st, se);
+        }
+        // No room setup (owner: a Steam Frame streamed from the PC with
+        // Index controllers and trackers, SteamVR's chaperone in error
+        // 201): SteamVR gives no zero pose, and grabbing did nothing.
+        // Standing space is then raw space (measured), so the zero pose
+        // is the identity; checked against the headset's two poses, and
+        // previews on top of it work.
+        let standing = self.system.tracking(0.0).0;
+        let raw = self.system.raw_poses(0.0).hmd;
+        match (standing, raw) {
+            (Some(s), Some(r)) if same_pose(&s, &r) => {
+                if !self.no_room.replace(true) {
+                    info!("SteamVR has no room setup: standing space is raw space, moving from there");
+                }
+                (Some(Affine3A::IDENTITY), Some(Affine3A::IDENTITY))
+            }
+            _ => (None, None),
+        }
     }
     fn set_working_zero(&self, standing: &Affine3A, seated: &Affine3A) {
         self.setup
@@ -344,6 +376,8 @@ pub fn run(
     let steam = Steam {
         setup: vr.chaperone_setup().context("IVRChaperoneSetup")?,
         chaperone: vr.chaperone().context("IVRChaperone")?,
+        system: vr.system().context("IVRSystem")?,
+        no_room: std::cell::Cell::new(false),
     };
 
     // Optional: without it the boundary options just do nothing.
